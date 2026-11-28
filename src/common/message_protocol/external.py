@@ -52,6 +52,10 @@ def send_message(client_socket: socket.socket, message: str | bytes, opcode: int
         message_protocol.OPCODE_DATA,
         message_protocol.OPCODE_ACK,
         message_protocol.OPCODE_HELLO,
+        message_protocol.OPCODE_VOTE_REQUEST,
+        message_protocol.OPCODE_VOTE_RESPONSE,
+        message_protocol.OPCODE_HEARTBEAT_REQUEST,
+        message_protocol.OPCODE_HEARTBEAT_RESPONSE,
     ]:
         raise ValueError(f"Invalid message type: {opcode}")
 

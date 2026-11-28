@@ -1,4 +1,3 @@
-import os
 import random
 import socket
 import logging
@@ -31,14 +30,26 @@ class Watchdog:
 
         self._id = port
 
-        self._send_socket = []
+        self._peers = {
+            peer_port: (peer_host, peer_port + 10000)
+            for peer_host, peer_port in instances
+            if peer_port != port
+        }
+
+        self._send_socket = {}
         self._recv_socket = None
+        self._accepted_sockets = []
 
-        self._state = State.FOLLOWER 
-        self._voted_for = None
+        self._is_running = False
+        self._threads = []
+        self._state_lock = threading.RLock()
+        self._conn_lock = threading.Lock()
+
         self._current_term = 1
-
+        self._voted_for = None
         self._votes_recv = None
+        self._state = State.FOLLOWER 
+        self._election_alarm = random.uniform(0.30, 0.60)
 
         self._last_seen = {}
         self._node_status = {}
@@ -46,7 +57,25 @@ class Watchdog:
         self._timers = {}
         self._timers_lock = threading.Lock()
 
-        self._election_alarm = random.uniform(0.30, 0.60)
+    @staticmethod
+    def _close_socket(sock: socket.socket):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _decode_term_and_id(batches: int, payload: bytes) -> tuple[int, int]:
+        term_bytes, node_id_bytes = message_protocol.batching.unbatch_messages(payload, batches)
+        return (
+            int.from_bytes(term_bytes, byteorder=message_protocol.ENDIANNESS),
+            int.from_bytes(node_id_bytes, byteorder=message_protocol.ENDIANNESS),
+        )
+
 
     def _schedule(self, kind: str, timeout: float, fn: Callable):
         def run():
@@ -54,7 +83,8 @@ class Watchdog:
                 if self._timers.get(kind) is timer:
                     del self._timers[kind]
             try:
-                fn()
+                with self._state_lock:
+                    fn()
             except Exception:
                 logging.exception(f"Timer {kind} failed")
 
@@ -74,6 +104,38 @@ class Watchdog:
             timer.cancel()
 
 
+    def _send_to_peer(self, peer_id: int, opcode: int, message: bytes, batches: int):
+        addr = self._peers.get(peer_id)
+        if addr is None:
+            return
+        with self._conn_lock:
+            sock = self._send_socket.get(peer_id)
+            if sock is None:
+                try:
+                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.connect(addr)
+                    self._send_socket[peer_id] = sock
+                except OSError:
+                    self._close_socket(sock)
+                    return
+        try:
+            message_protocol.external.send_message(
+                client_socket=sock,
+                message=message,
+                opcode=opcode,
+                batches=batches,
+            )
+        except Exception:
+            with self._conn_lock:
+                if self._send_socket.get(peer_id) is sock:
+                    del self._send_socket[peer_id]
+            self._close_socket(sock)
+
+    def _broadcast(self, opcode: int, message: bytes, batches: int):
+        for peer_id in self._peers:
+            self._send_to_peer(peer_id, opcode, message, batches)
+
+
     def _send_vote_response(self, id: int):
         vote_message = message_protocol.batching.batch_messages(
             messages=[
@@ -82,22 +144,28 @@ class Watchdog:
             ]
         )
 
-        sock = self._send_socket[id]
-        message_protocol.external.send_message(
-            client_socket=sock,
-            message=vote_message,
+        self._send_to_peer(
+            peer_id=id,
             opcode=message_protocol.OPCODE_VOTE_RESPONSE,
-            batches=2
+            message=vote_message,
+            batches=2,
         )
 
     def _recv_vote_response(self, batches: int, payload: bytes):
-        term, node_id = message_protocol.batching.unbatch_messages(payload, batches)
+        term, node_id = self._decode_term_and_id(batches, payload)
         
         if term > self._current_term:
+            self._cancel(kind=ELECTION_PHASE)
+            
             self._voted_for = None
             self._current_term = term
             self._state = State.FOLLOWER
-            self._cancel(ELECTION_PHASE)
+
+            self._schedule(
+                kind=f"{GRACE_PHASE}_{self._current_term}", # it's either greater or equal
+                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                fn=self._send_vote_request
+            )
             return
 
         if self._state != State.CANDIDATE:
@@ -124,19 +192,22 @@ class Watchdog:
             logging.info(
                 "Majority votes received; i'm the new leader",
             )
-            self._cancel(ELECTION_PHASE) # Cancel the ELECTION_TIMEOUT
-
+            self._cancel(kind=ELECTION_PHASE)
+            
             self._state = State.LEADER
-            self._schedule(LEADER_PHASE, self._HEARTBEAT_INTERVAL, self._send_heartbeat_request)
+            self._schedule(
+                kind=LEADER_PHASE,
+                timeout=self._HEARTBEAT_INTERVAL,
+                fn=self._send_heartbeat_request
+            )
 
 
     def _send_vote_request(self):
         self._current_term += 1
+        self._state = State.CANDIDATE
 
         self._voted_for = self._id
         self._votes_recv = {self._id}
-
-        self._state = State.CANDIDATE
 
         vote_message = message_protocol.batching.batch_messages(
             messages=[
@@ -145,18 +216,20 @@ class Watchdog:
             ]
         )
 
-        for sock in self._send_socket:
-            message_protocol.send_message(
-                client_socket=sock,
-                message=vote_message,
-                opcode=message_protocol.OPCODE_VOTE_REQUEST,
-                batches=2
-            )
+        self._broadcast(
+            opcode=message_protocol.OPCODE_VOTE_REQUEST,
+            message=vote_message,
+            batches=2,
+        )
         
-        self._schedule(ELECTION_PHASE, self._ELECTION_TIMEOUT, self._send_vote_request)
+        self._schedule(
+            kind=ELECTION_PHASE, 
+            timeout=self._ELECTION_TIMEOUT, 
+            fn=self._send_vote_request
+        )
 
     def _recv_vote_request(self, batches: int, payload: bytes):
-        term, id = message_protocol.batching.unbatch_messages(batches, payload)
+        term, id = self._decode_term_and_id(batches, payload)
 
         if term < self._current_term:
             logging.warning(
@@ -173,18 +246,25 @@ class Watchdog:
                 self._current_term,
                 term
             )
+            self._cancel(kind=LEADER_PHASE)
+            self._cancel(kind=ELECTION_PHASE)
+            self._cancel(kind=f"{GRACE_PHASE}_{self._current_term}")
+
             self._voted_for = None
             self._current_term = term
             self._state = State.FOLLOWER
-            self._cancel(ELECTION_PHASE)
-            self._cancel(LEADER_PHASE)
 
         if self._voted_for is None:
+            self._cancel(kind=f"{GRACE_PHASE}_{self._current_term}")
+
             self._voted_for = id
             self._send_vote_response(id)
-            
-            self._cancel(GRACE_PHASE)
-            self._schedule(GRACE_PHASE, self._GRACE_TIMEOUT + self._election_alarm, self._send_vote_request)
+
+            self._schedule(
+                kind=f"{GRACE_PHASE}_{self._current_term}", # it's either greater or equal
+                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                fn=self._send_vote_request
+            )
 
 
     def _send_heartbeat_response(self, id: int):
@@ -195,16 +275,15 @@ class Watchdog:
             ]
         )
 
-        sock = self._send_socket[id]
-        message_protocol.external.send_message(
-            client_socket=sock,
-            message=heartbeat_message,
+        self._send_to_peer(
+            peer_id=id,
             opcode=message_protocol.OPCODE_HEARTBEAT_RESPONSE,
-            batches=2
+            message=heartbeat_message,
+            batches=2,
         )
 
     def _recv_heartbeat_response(self, batches: int, payload: bytes):
-        term, id = message_protocol.batching.unbatch_messages(batches, payload)
+        term, id = self._decode_term_and_id(batches, payload)
 
         if term > self._current_term:
             logging.warning(
@@ -212,10 +291,17 @@ class Watchdog:
                 self._current_term,
                 term
             )
+            self._cancel(kind=LEADER_PHASE)
+
             self._voted_for = None
             self._current_term = term
             self._state = State.FOLLOWER
-            self._cancel(kind=LEADER_PHASE)
+            
+            self._schedule(
+                kind=f"{GRACE_PHASE}_{term}", # it's either greater or equal
+                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                fn=self._send_vote_request
+            )
 
 
     def _send_heartbeat_request(self):
@@ -230,13 +316,11 @@ class Watchdog:
             ]
         )
 
-        for sock in self._send_socket:
-            message_protocol.send_message(
-                client_socket=sock,
-                message=heartbeat_message,
-                opcode=message_protocol.OPCODE_HEARTBEAT_REQUEST,
-                batches=2
-            )
+        self._broadcast(
+            opcode=message_protocol.OPCODE_HEARTBEAT_REQUEST,
+            message=heartbeat_message,
+            batches=2,
+        )
         
         self._schedule(
             kind=LEADER_PHASE, 
@@ -245,7 +329,7 @@ class Watchdog:
         )
 
     def _recv_heartbeat_request(self, batches: int, payload: bytes):
-        term, id = message_protocol.batching.unbatch_messages(payload, batches)
+        term, id = self._decode_term_and_id(batches, payload)
 
         if term < self._current_term:
             logging.warning(
@@ -277,10 +361,94 @@ class Watchdog:
         )
 
 
+    def _handle_peer(self, conn: socket.socket):
+        handlers = {
+            message_protocol.OPCODE_VOTE_REQUEST: self._recv_vote_request,
+            message_protocol.OPCODE_VOTE_RESPONSE: self._recv_vote_response,
+            message_protocol.OPCODE_HEARTBEAT_REQUEST: self._recv_heartbeat_request,
+            message_protocol.OPCODE_HEARTBEAT_RESPONSE: self._recv_heartbeat_response,
+        }
+        try:
+            while self._is_running:
+                opcode, batches, payload = message_protocol.external.recv_message(conn)
+                handler = handlers.get(opcode)
+                if handler is None:
+                    logging.warning("Unknown watchdog opcode=%s", opcode)
+                    continue
+                with self._state_lock:
+                    handler(batches, payload)
+        except Exception:
+            if self._is_running:
+                logging.debug("Watchdog peer connection closed")
+        finally:
+            self._close_socket(conn)
+
+    def _accept_loop(self):
+        while self._is_running:
+            try:
+                conn, _ = self._recv_socket.accept()
+            except OSError:
+                if self._is_running:
+                    logging.exception("Watchdog accept loop failed")
+                break
+            with self._conn_lock:
+                self._accepted_sockets.append(conn)
+            thread = threading.Thread(
+                target=self._handle_peer,
+                args=(conn,),
+                name="Watchdog-Peer",
+                daemon=True,
+            )
+            self._threads.append(thread)
+            thread.start()
+
+
     def start(self):
-        logging.basicConfig(
-            level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-            format="%(asctime)s [%(levelname)s] %(threadName)s: %(message)s"
+        self._is_running = True
+
+        self._recv_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._recv_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._recv_socket.bind((self.host, self.port))
+        self._recv_socket.listen()
+
+        accept_thread = threading.Thread(
+            target=self._accept_loop,
+            name="Watchdog-Accept",
+            daemon=True,
         )
-        logging.getLogger("pika").propagate = False
-            
+        self._threads.append(accept_thread)
+        accept_thread.start()
+
+        with self._state_lock:
+            self._schedule(
+                kind=f"{GRACE_PHASE}_{self._current_term}",
+                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                fn=self._send_vote_request,
+            )
+
+    def close(self, timeout: float = 5.0):
+        self._is_running = False
+
+        with self._timers_lock:
+            for timer in self._timers.values():
+                timer.cancel()
+            self._timers.clear()
+
+        if self._recv_socket is not None:
+            self._close_socket(self._recv_socket)
+            self._recv_socket = None
+
+        with self._conn_lock:
+            for sock in self._accepted_sockets:
+                self._close_socket(sock)
+            self._accepted_sockets.clear()
+
+        with self._conn_lock:
+            for sock in self._send_socket.values():
+                self._close_socket(sock)
+            self._send_socket.clear()
+
+        for thread in self._threads:
+            if thread.is_alive():
+                thread.join(timeout=timeout)
+        self._threads.clear()
