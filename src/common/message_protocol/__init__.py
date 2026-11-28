@@ -25,6 +25,13 @@ OPCODE_COMMIT = 5
 OPCODE_DONE = 6
 OPCODE_HELLO = 7
 
+# Raft opcode types
+OPCODE_VOTE_REQUEST = 8
+OPCODE_VOTE_RESPONSE = 9
+OPCODE_HEARTBEAT_REQUEST = 10
+OPCODE_HEARTBEAT_RESPONSE = 11
+
+
 from .internal import serialize, deserialize
 from .external import send_message, recv_message
 from .batching import batch_messages, batch_payload_size, unbatch_messages
