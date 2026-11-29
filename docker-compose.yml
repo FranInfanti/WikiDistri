@@ -100,6 +100,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   filter_1:
     build:
       context: ./src/
@@ -126,6 +128,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   filter_2:
     build:
       context: ./src/
@@ -152,6 +156,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   image_downloader_0:
     build:
       context: ./src/
@@ -175,6 +181,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   image_downloader_1:
     build:
       context: ./src/
@@ -198,6 +206,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   image_downloader_2:
     build:
       context: ./src/
@@ -221,6 +231,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   word_reader_0:
     build:
       context: ./src/
@@ -249,6 +261,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   word_reader_1:
     build:
       context: ./src/
@@ -277,6 +291,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   word_reader_2:
     build:
       context: ./src/
@@ -305,6 +321,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   word_reader_3:
     build:
       context: ./src/
@@ -333,6 +351,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_0:
     build:
       context: ./src/
@@ -361,6 +381,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_1:
     build:
       context: ./src/
@@ -389,6 +411,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_2:
     build:
       context: ./src/
@@ -417,6 +441,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_3:
     build:
       context: ./src/
@@ -445,6 +471,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_4:
     build:
       context: ./src/
@@ -473,6 +501,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_5:
     build:
       context: ./src/
@@ -501,6 +531,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_6:
     build:
       context: ./src/
@@ -529,6 +561,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_7:
     build:
       context: ./src/
@@ -557,6 +591,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_8:
     build:
       context: ./src/
@@ -585,6 +621,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_count_9:
     build:
       context: ./src/
@@ -613,6 +651,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_top_0:
     build:
       context: ./src/
@@ -636,6 +676,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_top_1:
     build:
       context: ./src/
@@ -659,6 +701,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_top_2:
     build:
       context: ./src/
@@ -682,6 +726,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_amount_0:
     build:
       context: ./src/
@@ -706,6 +752,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_amount_1:
     build:
       context: ./src/
@@ -730,6 +778,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   sum_amount_2:
     build:
       context: ./src/
@@ -754,6 +804,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   average_0:
     build:
       context: ./src/
@@ -777,6 +829,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   average_1:
     build:
       context: ./src/
@@ -800,6 +854,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   average_2:
     build:
       context: ./src/
@@ -823,6 +879,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_0:
     build:
       context: ./src/
@@ -848,6 +906,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_1:
     build:
       context: ./src/
@@ -873,6 +933,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_2:
     build:
       context: ./src/
@@ -898,6 +960,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_3:
     build:
       context: ./src/
@@ -923,6 +987,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_4:
     build:
       context: ./src/
@@ -948,6 +1014,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_5:
     build:
       context: ./src/
@@ -973,6 +1041,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_6:
     build:
       context: ./src/
@@ -998,6 +1068,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_7:
     build:
       context: ./src/
@@ -1023,6 +1095,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_8:
     build:
       context: ./src/
@@ -1048,6 +1122,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   join_average_9:
     build:
       context: ./src/
@@ -1073,6 +1149,8 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
   client_0:
     build:
       context: .

@@ -5,6 +5,9 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
+# Permite que el watchdog líder levante réplicas caídas (docker-outside-of-docker)
+DOCKER_SOCKET = "/var/run/docker.sock:/var/run/docker.sock"
+
 def positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -418,6 +421,12 @@ def build_compose(
                 "gateway": {"condition": "service_started"},
             },
         }
+
+    # Todos los servicios con watchdog (o sea, todos menos gateway, rabbitmq,
+    # dataset-downloader, notebook y client) necesitan el socket de Docker.
+    for service in services.values():
+        if "WATCHDOG_HOST" in service.get("environment", {}):
+            service.setdefault("volumes", []).append(DOCKER_SOCKET)
 
     compose = {
         "services": services,
