@@ -182,7 +182,7 @@ class JoinAverage:
 
         timed_out = []
         components = (
-            ("coordinator", self.coordinator.stop)
+            ("coordinator", self.coordinator.stop),
             ("publisher", self.publisher.stop),
             ("watchdog", self.watchdog.stop)
         )

@@ -17,7 +17,7 @@ ID = int(os.environ["ID"])
 
 # RABBITMQ ENVs
 MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
-AVERAGE_INSTANCES = int(os.environ("AVERAGE_INSTANCES", 1))
+AVERAGE_INSTANCES = int(os.environ.get("AVERAGE_INSTANCES", 1))
 AVERAGE_PREFIX = os.environ.get("AVERAGE_PREFIX", "average")
 AVERAGE_QUEUE_PREFIX = os.environ.get("AVERAGE_QUEUE_PREFIX", "average_queue")
 SUM_AMOUNT_INSTANCES = int(os.environ.get("SUM_AMOUNT_INSTANCES", 1))

@@ -16,8 +16,8 @@ from email.utils import parsedate_to_datetime
 from common import entity, fault_tolerance, message_protocol, middleware, rabbitmq, storage, observability
 
 # WATCHDOG ENVs
-WATCHDOG_BASE_PORT = int(os.environ.get(WATCHDOG_BASE_PORT, 5000))
-WATCHDOG_HOST = os.environ.get(WATCHDOG_HOST, "0.0.0.0")
+WATCHDOG_BASE_PORT = int(os.environ.get("WATCHDOG_BASE_PORT", 5000))
+WATCHDOG_HOST = os.environ.get("WATCHDOG_HOST", "0.0.0.0")
 
 # IMAGE_DOWNLOADER ENVs
 ID = int(os.environ["ID"])

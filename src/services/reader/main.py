@@ -464,7 +464,6 @@ class WordReader:
     def start(self):
         try:
             logging.info("Waiting to receive messages...")
-            self.coordinator.start()
             self.input_queue.start_consuming(self._process_message)
         except Exception:
             if self.is_running:
