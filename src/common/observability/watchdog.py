@@ -283,7 +283,7 @@ class Watchdog:
                 return
 
             if term < self._current_term:
-                logging.warning(
+                logging.debug(
                     "VOTE_RESPONSE does not belong to this election; expected at least term: %s, received: %s",
                     self._current_term,
                     term
@@ -340,7 +340,7 @@ class Watchdog:
 
         with self._state_lock:
             if term < self._current_term:
-                logging.warning(
+                logging.debug(
                     "VOTE_REQUEST does not belong to this election; expected at least term: %s, received: %s",
                     self._current_term,
                     term
@@ -348,7 +348,7 @@ class Watchdog:
                 reply_term = self._current_term
             else:
                 if term > self._current_term:
-                    logging.warning(
+                    logging.debug(
                         "A VOTE_REQUEST was received from a greater term; current term: %s, received: %s",
                         self._current_term,
                         term
@@ -398,7 +398,7 @@ class Watchdog:
 
         with self._state_lock:
             if term > self._current_term:
-                logging.warning(
+                logging.debug(
                     "Received OPCODE_HEARTBEAT_RESPONSE, current term: %s, received term: %s; abort being leader",
                     self._current_term,
                     term
@@ -453,7 +453,7 @@ class Watchdog:
 
         with self._state_lock:
             if term < self._current_term:
-                logging.warning(
+                logging.debug(
                     "OPCODE_HEARTBEAT_REQUEST received does not belong to this term; expected at least: %s, received: %s",
                     self._current_term,
                     term
@@ -462,7 +462,7 @@ class Watchdog:
                 reply_term = self._current_term
             else:
                 if term > self._current_term:
-                    logging.warning(
+                    logging.debug(
                         "Received OPCODE_HEARTBEAT_REQUEST from a greater term; current term: %s, new term: %s",
                         self._current_term,
                         term
