@@ -6,24 +6,30 @@ import logging
 import threading
 
 from collections.abc import Callable
-from common import entity, fault_tolerance, middleware, message_protocol, rabbitmq, storage
+from common import entity, fault_tolerance, middleware, message_protocol, rabbitmq, storage, observability
 
+# WATCHDOG ENVs
+WATCHDOG_HOST = os.environ.get("WATCHDOG_HOST", "0.0.0.0")
+WATCHDOG_BASE_PORT = int(os.environ.get("WATCHDOG_BASE_PORT", 5000))
+
+# SUM_COUNT ENVs
 ID = int(os.environ["ID"])
-COORDINATOR_ID = int(os.environ["COORDINATOR_ID"])
 TOP_SIZE = int(os.environ.get("TOP_SIZE", 20))
 CHUNK_SIZE = int(os.environ.get("CHUNK_SIZE", 1000))
+COORDINATOR_ID = int(os.environ.get("COORDINATOR_ID", 0))
+
+# RABBITMQ ENVs
 MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
-GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 SUM_COUNT_INSTANCES = int(os.environ.get("SUM_COUNT_INSTANCES", 1))
 SUM_COUNT_PREFIX = os.environ.get("SUM_COUNT_PREFIX", "sum_count")
-SUM_COUNT_QUEUE = os.environ.get("SUM_COUNT_QUEUE", "sum_count_queue")
+SUM_COUNT_PREFIX_QUEUE = os.environ.get("SUM_COUNT_PREFIX_QUEUE", "sum_count_queue")
+GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 JOIN_TOP_INSTANCES = int(os.environ.get("JOIN_TOP_INSTANCES", 1))
-JOIN_TOP_QUEUE = os.environ.get("JOIN_TOP_QUEUE", "join_top_queue")
+JOIN_TOP_PREFIX_QUEUE = os.environ.get("JOIN_TOP_PREFIX_QUEUE", "join_top_queue")
 
-# Snapshot every SNAPSHOT_EVERY messages + journal, same store as the Filter, two files:
 #   STATE : the journal (small, ONE write per message)
-#       "data:{req_id}:{message_id}" -> PENDING {"payload": entries, "seq": n}  (journal entry, not yet in a snapshot)
-#                                    -> COMPLETED {}                            (already folded into a snapshot)
+#       "data:{req_id}:{message_id}" -> PENDING {"payload": entries, "seq": n} (journal entry, not yet in a snapshot)
+#                                    -> COMPLETED {} (already folded into a snapshot)
 #       "eof:{req_id}:{message_id}"  -> EOF_PENDING {"expected", "batch_id"} | EOF_COMPLETED {}
 #   WORDS : the snapshot of each request (big, written once every SNAPSHOT_EVERY messages)
 #       "words:{req_id}" -> {"stage": WORDS, "words": {word: [en, fr]}, "seq": n}
@@ -34,11 +40,12 @@ SUM_COUNT_STATE_PATH = os.environ.get("SUM_COUNT_STATE_PATH", f"tmp/{SUM_COUNT_P
 SUM_COUNT_WORDS_PATH = os.environ.get("SUM_COUNT_WORDS_PATH", f"tmp/{SUM_COUNT_PREFIX}/{ID}/words.json")
 COORDINATOR_STATE_PATH = os.environ.get("COORDINATOR_STATE_PATH", f"tmp/{SUM_COUNT_PREFIX}/{ID}/eof_state.json")
 
-PENDING_STAGE = "PENDING"
-COMPLETED_STAGE = "COMPLETED"
-EOF_PENDING_STAGE = "EOF_PENDING"
-EOF_COMPLETED_STAGE = "EOF_COMPLETED"
-WORDS_STAGE = "WORDS"
+# STAGES
+_PENDING_STAGE = "PENDING"
+_COMPLETED_STAGE = "COMPLETED"
+_EOF_PENDING_STAGE = "EOF_PENDING"
+_EOF_COMPLETED_STAGE = "EOF_COMPLETED"
+_WORDS_STAGE = "WORDS"
 
 class SumCount:
     _TIMEOUT = 5.0
@@ -49,34 +56,30 @@ class SumCount:
 
         self.is_running = True
 
-        # {req_id: {word: [en_count, fr_count]}}, rebuilt from _words_state on startup.
-        self.words: dict[int, dict[str, list[int]]] = {}
-        self._seq: dict[int, int] = {}       # last seq persisted per request
-        self._since: dict[int, int] = {}     # messages applied since the last snapshot
-        self._journal: dict[int, list[tuple[int, str]]] = {}
-
-        # The consumer thread mutates `words` and the coordinator thread writes the store,
-        # and a store write dumps every live dict: both go through this lock.
         self._words_lock = threading.RLock()
+        self.words: dict[int, dict[str, list[int]]] = {} # {req_id: {word: [en_count, fr_count]}}
+        self._words_state = storage.AtomicStore(SUM_COUNT_WORDS_PATH)
+
+        self._seq: dict[int, int] = {} # The last seq persisted per request
+        self._since: dict[int, int] = {} # messages applied since the last snapshot
+        self._journal: dict[int, list[tuple[int, str]]] = {}
 
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
         self._state = storage.AtomicStore(SUM_COUNT_STATE_PATH)
-        self._words_state = storage.AtomicStore(SUM_COUNT_WORDS_PATH)
-
-        # Maps req_id -> eof_key. Written by the consumer thread before coordinator.on_eof();
-        # read by the coordinator thread in _on_recv_all.
         self._pending_eof: dict[int, str] = {}
 
-        self.join_top_queue_names = [f"{JOIN_TOP_QUEUE}_{i}" for i in range(JOIN_TOP_INSTANCES)]
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
-            host=MOM_HOST, queue_name=f"{SUM_COUNT_QUEUE}_{ID}"
+            host=MOM_HOST, queue_name=f"{SUM_COUNT_PREFIX_QUEUE}_{ID}"
         )
+
+        self.join_top_queue_names = [f"{JOIN_TOP_PREFIX_QUEUE}_{i}" for i in range(JOIN_TOP_INSTANCES)]
         self.publisher = rabbitmq.RabbitPublisher(
             host=MOM_HOST,
             queues=[self._GATEWAY_QUEUE, *self.join_top_queue_names],
         )
+
         self.coordinator = rabbitmq.RabbitCoordinator(
             id=ID,
             host=MOM_HOST,
@@ -87,12 +90,23 @@ class SumCount:
             get_tracker=self._get_tracker,
             state_path=COORDINATOR_STATE_PATH,
         )
+        self.coordinator.start()
+
+        self.watchdog = observability.Watchdog(
+            host=WATCHDOG_HOST,
+            port=WATCHDOG_BASE_PORT + ID,
+            instances=[
+                (f"{SUM_COUNT_PREFIX}_{i}", WATCHDOG_BASE_PORT + i)
+                for i in range(SUM_COUNT_INSTANCES)
+            ],
+        )
+        self.watchdog.start()
 
         self.__post_init__()
 
     def __post_init__(self):
         snap_seq: dict[int, int] = {}
-        for key in self._words_state.pending(WORDS_STAGE):
+        for key in self._words_state.pending(_WORDS_STAGE):
             req_id = int(key.split(":", 1)[1])
             rec = self._words_state.get(key)
 
@@ -101,7 +115,7 @@ class SumCount:
             self._get_tracker(req_id).record_recv(rec["seq"])
 
         journal = []
-        for msg_key in self._state.pending(PENDING_STAGE):
+        for msg_key in self._state.pending(_PENDING_STAGE):
             try:
                 _, req_id_str, message_id = msg_key.split(":", 2)
                 req_id = int(req_id_str)
@@ -127,11 +141,11 @@ class SumCount:
             logging.info("Replaying PENDING message %s req_id=%s", message_id, req_id)
             self._seq[req_id] = max(self._seq.get(req_id, 0), seq)
             self._journal.setdefault(req_id, []).append((seq, msg_key))
-            self._apply(req_id, message_id, entries, seq)
+            self._accumulate(req_id, message_id, entries, seq)
 
-        self._state.put_many({k: {"stage": COMPLETED_STAGE} for k in folded})
+        self._state.put_many({k: {"stage": _COMPLETED_STAGE} for k in folded})
 
-        for eof_key in self._state.pending(EOF_PENDING_STAGE):
+        for eof_key in self._state.pending(_EOF_PENDING_STAGE):
             try:
                 _, req_id_str, _ = eof_key.split(":", 2)
                 req_id = int(req_id_str)
@@ -144,6 +158,7 @@ class SumCount:
             self._pending_eof[req_id] = eof_key
             self.coordinator.on_eof(req_id=req_id, expected_messages=rec.get("expected", 0))
 
+
     def _new_tracker(self):
         return entity.message_tracker.MessageTracker()
 
@@ -153,6 +168,10 @@ class SumCount:
             if tracker is None:
                 tracker = self._trackers[req_id] = self._new_tracker()
             return tracker
+
+    def _message_id(self, req_id: int, suffix: str) -> str:
+        return f"{SUM_COUNT_PREFIX}_{ID}:{req_id}_{suffix}"
+
 
     def _sigterm_handler(self, _signum, _frame):
         logging.info("SIGTERM signal received, proceed to shutdown the service...")
@@ -164,75 +183,28 @@ class SumCount:
 
     def _close(self):
         deadline = time.monotonic() + self._TIMEOUT
-        logging.info("Waiting up to %s seconds for active threads to stop", self._TIMEOUT)
+        logging.info(f"Waiting up to {self._TIMEOUT} seconds for active threads to stop")
 
         timed_out = []
-        try:
-            if self.coordinator.stop(timeout=max(0.0, deadline - time.monotonic())):
-                timed_out.append("coordinator")
-        except Exception:
-            logging.warning("An error occurred while attempting to stop the coordinator")
-
-        try:
-            if self.publisher.stop(timeout=max(0.0, deadline - time.monotonic())):
-                timed_out.append("publisher")
-        except Exception:
-            logging.warning("An error occurred while attempting to stop the publisher")
+        components = (
+            ("coordinator", self.coordinator.stop),
+            ("publisher", self.publisher.stop),
+            ("watchdog", self.watchdog.stop)
+        )
+        for name, stop in components:
+            if stop(timeout=max(0.0, deadline - time.monotonic())):
+                timed_out.append(name)
 
         try:
             self.input_queue.close()
         except Exception:
-            logging.warning("An error occurred while attempting to close the input queue")
+            logging.warning("An error occurred while trying to close the input queue")
 
         if timed_out:
             logging.critical("Shutdown timed out with active components: %s", ", ".join(timed_out))
         else:
             logging.info("All resources have been released; goodbye")
 
-    def _message_id(self, req_id: int, suffix: str) -> str:
-        return f"{SUM_COUNT_PREFIX}_{ID}:{req_id}_{suffix}"
-
-    def _on_recv_all(self, req_id: int, _: list):
-        logging.debug(f"Sending OPCODE_EOF message to {self._GATEWAY_QUEUE} for req_id={req_id}")
-
-        eof_key = self._pending_eof[req_id]
-        batch_id = self._state.get(eof_key)["batch_id"]
-
-        self.publisher.publish_queue(
-            queue=self._GATEWAY_QUEUE,
-            message=message_protocol.internal.serialize(
-                opcode=message_protocol.OPCODE_EOF,
-                message_id=self._message_id(req_id, f"{batch_id}_eof"),
-                req_id=req_id
-            )
-        )
-
-        fault_tolerance.crash(at="BEFORE_EOF_COMPLETED")
-        self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
-        fault_tolerance.crash(at="AFTER_EOF_COMPLETED")
-
-        self._pending_eof.pop(req_id, None)
-
-    def _on_commit(self, req_id: int):
-        with self._words_lock:
-            request_words = self.words.pop(req_id, {})
-            self._seq.pop(req_id, None)
-            self._since.pop(req_id, None)
-            self._journal.pop(req_id, None)
-
-        # send common words in English and French to the Gateway
-        self._send_common_words(req_id, request_words)
-
-        # send the partial top of words to the Top Process
-        self._send_partial_top(req_id, request_words)
-        fault_tolerance.crash(at="AFTER_COMMIT_SENT")
-
-        # Everything was sent: the persisted state of the request is no longer needed.
-        with self._words_lock:
-            self._words_state.delete(f"words:{req_id}")
-        self._state.delete_prefix(f"data:{req_id}:")
-        with self._trackers_lock:
-            self._trackers.pop(req_id, None)
 
     def _send_common_words(self, req_id: int, request_words: dict):
         chunk = []
@@ -290,41 +262,90 @@ class SumCount:
             ),
         )
 
-    def _accumulate(self, req_id: int, entries: list[list]):
-        request_words = self.words.setdefault(req_id, {})
 
-        for word, en_count, fr_count in entries:
-            counts = request_words.setdefault(word, [0, 0])
-            counts[0] += en_count
-            counts[1] += fr_count
+    def _on_recv_all(self, req_id: int, _: list):
+        logging.debug(f"Sending OPCODE_EOF message to {self._GATEWAY_QUEUE} for req_id={req_id}")
 
-    def _apply(self, req_id: int, message_id, entries: list[list], seq: int):
+        eof_key = self._pending_eof[req_id]
+        batch_id = self._state.get(eof_key)["batch_id"]
+
+        self.publisher.publish_queue(
+            queue=self._GATEWAY_QUEUE,
+            message=message_protocol.internal.serialize(
+                opcode=message_protocol.OPCODE_EOF,
+                message_id=self._message_id(req_id, f"{batch_id}_eof"),
+                req_id=req_id
+            )
+        )
+
+        fault_tolerance.crash(at="BEFORE_EOF_COMPLETED")
+        self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
+        fault_tolerance.crash(at="AFTER_EOF_COMPLETED")
+
+        self._pending_eof.pop(req_id, None)
+
+    def _on_commit(self, req_id: int):
         with self._words_lock:
-            self._accumulate(req_id, entries)
-            self._since[req_id] = self._since.get(req_id, 0) + 1
+            request_words = self.words.pop(req_id, {})
+            self._seq.pop(req_id, None)
+            self._since.pop(req_id, None)
+            self._journal.pop(req_id, None)
 
-            if self._since[req_id] >= SNAPSHOT_EVERY:
-                self._snapshot(req_id, seq)
+        # send common words in English and French to the Gateway
+        self._send_common_words(req_id, request_words)
 
+        # send the partial top of words to the Top Process
+        self._send_partial_top(req_id, request_words)
+        fault_tolerance.crash(at="AFTER_COMMIT_SENT")
+
+        # Everything was sent: the persisted state of the request is no longer needed.
+        with self._words_lock:
+            self._words_state.delete(f"words:{req_id}")
+
+        self._state.delete_prefix(f"data:{req_id}:")
         with self._trackers_lock:
-            self._get_tracker(req_id).record_recv(1)
+            self._trackers.pop(req_id, None)
+
 
     def _snapshot(self, req_id: int, seq: int):
         fault_tolerance.crash(at="BEFORE_SNAPSHOT")
         self._words_state.put(f"words:{req_id}", {
-            "stage": WORDS_STAGE,
+            "stage": _WORDS_STAGE,
             "words": {word: counts[:] for word, counts in self.words[req_id].items()},
             "seq": seq,
         })
         fault_tolerance.crash(at="AFTER_SNAPSHOT")
 
         entries = self._journal.get(req_id, [])
+        # Only keep the batches that have not been saved
         self._journal[req_id] = [(s, k) for s, k in entries if s > seq]
-        self._state.put_many({k: {"stage": COMPLETED_STAGE} for s, k in entries if s <= seq})
+        # All of the batches that have been saved are now in a _COMPLETED_STAGE
+        self._state.put_many({k: {"stage": _COMPLETED_STAGE} for s, k in entries if s <= seq})
+        # Resets the _since counter
         self._since[req_id] = 0
 
-    def _handle_data(self, ack: Callable, message_id, req_id: int, entries: list[list]):
+    def _accumulate(self, req_id: int, _, entries: list[list], seq: int):
+        with self._words_lock:
+            request_words = self.words.setdefault(req_id, {})
+
+            for word, en_count, fr_count in entries:
+                counts = request_words.setdefault(word, [0, 0])
+                counts[0] += en_count
+                counts[1] += fr_count
+
+            self._since[req_id] = self._since.get(req_id, 0) + 1
+            if self._since[req_id] >= SNAPSHOT_EVERY:
+                # Every SNAPSHOT_EVERY persist the words
+                self._snapshot(req_id, seq)
+
+        with self._trackers_lock:
+            self._get_tracker(req_id).record_recv(1)
+
+
+    def _handle_data(self, ack: Callable, *args):
+        message_id, req_id, _, entries = args
         msg_key = f"data:{req_id}:{message_id}"
+        logging.debug(f"Received OPCODE_DATA message for req_id={req_id}")
 
         stage = self._state.get(msg_key).get("stage")
         if stage is not None:
@@ -334,7 +355,7 @@ class SumCount:
 
         seq = self._seq.get(req_id, 0) + 1
         fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
-        self._state.put(msg_key, {"stage": PENDING_STAGE, "payload": entries, "seq": seq})
+        self._state.put(msg_key, {"stage": _PENDING_STAGE, "payload": entries, "seq": seq})
         fault_tolerance.crash(at="AFTER_SAVE_PENDING")
 
         with self._words_lock:
@@ -344,22 +365,23 @@ class SumCount:
         ack()
         fault_tolerance.crash(at="AFTER_DATA_ACK")
 
-        self._apply(req_id, message_id, entries, seq)
+        self._accumulate(req_id, message_id, entries, seq)
         fault_tolerance.crash(at="AFTER_DATA_PROCESSED")
 
-    def _handle_eof(self, ack: Callable, message_id, req_id: int, expected_messages: int):
+    def _handle_eof(self, ack: Callable, *args):
+        message_id, req_id, _, expected_messages = args
         eof_key = f"eof:{req_id}:{message_id}"
+        logging.debug(f"Received OPCODE_EOF message for req_id={req_id}")
 
         stage = self._state.get(eof_key).get("stage")
-        if stage is not None: # It is either on EOF_COMPLETED_STAGE or EOF_PENDING_STAGE
+        if stage is not None:
             logging.warning(f"Duplicate redelivery from broker for req_id={req_id}; acknowledge and discard")
             ack()
             return
 
-        # Persist EOF intent before ACK so we can re-trigger coordinator after a crash.
         fault_tolerance.crash(at="BEFORE_SAVE_EOF")
         self._state.put(eof_key, {
-            "stage": EOF_PENDING_STAGE,
+            "stage": _EOF_PENDING_STAGE,
             "expected": expected_messages,
             "batch_id": message_id,
         })
@@ -372,16 +394,15 @@ class SumCount:
 
         self.coordinator.on_eof(req_id=req_id, expected_messages=expected_messages)
 
-    def process_message(self, message, ack, nack):
+
+    def _process_message(self, message, ack, nack):
         try:
-            opcode, message_id, req_id, _, payload = message_protocol.internal.deserialize(message)
+            opcode, *args = message_protocol.internal.deserialize(message)
 
             if opcode == message_protocol.OPCODE_DATA:
-                logging.debug(f"Received OPCODE_DATA message for req_id={req_id}")
-                self._handle_data(ack, message_id, req_id, payload)
+                self._handle_data(ack, *args)
             elif opcode == message_protocol.OPCODE_EOF:
-                logging.debug(f"Received OPCODE_EOF message for req_id={req_id}")
-                self._handle_eof(ack, message_id, req_id, payload)
+                self._handle_eof(ack, *args)
             else:
                 logging.warning(f"Unexpected OPCODE received: {opcode}")
         except Exception:
@@ -391,8 +412,7 @@ class SumCount:
     def start(self):
         try:
             logging.info("Waiting to receive messages...")
-            self.coordinator.start()
-            self.input_queue.start_consuming(self.process_message)
+            self.input_queue.start_consuming(self._process_message)
         except Exception:
             if self.is_running:
                 logging.critical("An unexpected error occurred while running the service", exc_info=True)
@@ -414,4 +434,4 @@ def main():
     return 0
 
 if __name__ == "__main__":
-    SystemExit(main())
+    raise SystemExit(main())

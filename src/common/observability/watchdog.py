@@ -610,7 +610,7 @@ class Watchdog:
             fn=self._send_vote_request,
         )
 
-    def close(self, timeout: float = 5.0):
+    def stop(self, timeout: float = 5.0):
         logging.debug("Closing watchdog id=%s", self._id)
         self._is_running = False
         self._pool.shutdown(wait=False, cancel_futures=True)

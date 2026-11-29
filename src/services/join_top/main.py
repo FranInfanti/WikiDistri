@@ -6,14 +6,24 @@ import logging
 import threading
 
 from collections.abc import Callable
-from common import fault_tolerance, middleware, message_protocol, rabbitmq, storage
+from common import fault_tolerance, middleware, message_protocol, rabbitmq, storage, observability
 
+# WATCHDOG ENVs
+WATCHDOG_HOST = os.environ.get("WATCHDOG_HOST", "0.0.0.0")
+WATCHDOG_BASE_PORT = int(os.environ.get("WATCHDOG_BASE_PORT", 5000))
+
+# JOIN_TOP ENVs
 ID = int(os.environ["ID"])
-MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
-SUM_COUNT_INSTANCES = int(os.environ.get("SUM_COUNT_INSTANCES", 1))
 TOP_SIZE = int(os.environ.get("TOP_SIZE", 20))
-JOIN_TOP_QUEUE_PREFIX = os.environ.get("JOIN_TOP_QUEUE_PREFIX", "join_top_queue")
+
+# RABBITMQ ENVs
+MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
+JOIN_TOP_INSTANCES = int(os.environ.get("JOIN_TOP_INSTANCES", 1))
+JOIN_TOP_PREFIX = os.environ.get("JOIN_TOP_PREFIX", "join_top")
+JOIN_TOP_PREFIX_QUEUE = os.environ.get("JOIN_TOP_PREFIX_QUEUE", "join_top_queue")
+SUM_COUNT_INSTANCES = int(os.environ.get("SUM_COUNT_INSTANCES", 1))
 GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
+
 JOIN_TOP_STATE_PATH = os.environ.get("JOIN_TOP_STATE_PATH", "tmp/state.json")
 
 # Single store for per-message idempotency and crash recovery.  Keys:
@@ -21,9 +31,8 @@ JOIN_TOP_STATE_PATH = os.environ.get("JOIN_TOP_STATE_PATH", "tmp/state.json")
 #       PENDING     : {"stage": PENDING, "payload": [sum_id, [[word, count], ...]]}
 #   "agg:{req_id}"              → running aggregate of a request
 #       AGGREGATING : {"stage": AGGREGATING, "recv": [sum_id, ...], "counts": {word: count}}
-PENDING_STAGE = "PENDING"
-AGGREGATE_STAGE = "AGGREGATING"
-
+_PENDING_STAGE = "PENDING"
+_AGGREGATE_STAGE = "AGGREGATING"
 
 class JoinTop:
     _TIMEOUT = 5.0
@@ -41,16 +50,26 @@ class JoinTop:
 
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
             host=MOM_HOST,
-            queue_name=f"{JOIN_TOP_QUEUE_PREFIX}_{ID}",
+            queue_name=f"{JOIN_TOP_PREFIX_QUEUE}_{ID}",
         )
         self.publisher = rabbitmq.RabbitPublisher(
             host=MOM_HOST, queues=[self._GATEWAY_QUEUE]
         )
 
+        self.watchdog = observability.Watchdog(
+            host=WATCHDOG_HOST,
+            port=WATCHDOG_BASE_PORT + ID,
+            instances=[
+                (f"{JOIN_TOP_PREFIX}_{i}", WATCHDOG_BASE_PORT + i)
+                for i in range(JOIN_TOP_INSTANCES)
+            ],
+        )
+        self.watchdog.start()
+
         self.__post_init__()
 
     def __post_init__(self):
-        for key in self._state.pending(AGGREGATE_STAGE):
+        for key in self._state.pending(_AGGREGATE_STAGE):
             try:
                 req_id = int(key.split(":")[1])
                 rec = self._state.get(key)
@@ -58,7 +77,7 @@ class JoinTop:
             except (ValueError, IndexError, KeyError, TypeError):
                 logging.warning("Skipping malformed aggregate key: %s", key)
 
-        for key in self._state.pending(PENDING_STAGE):
+        for key in self._state.pending(_PENDING_STAGE):
             try:
                 _, req_id_str, _ = key.split(":")
                 req_id = int(req_id_str)
@@ -83,11 +102,6 @@ class JoinTop:
         for req_id in complete:
             self._finish_request(req_id)
 
-    def _finish_request(self, req_id: int):
-        self._send_top(req_id)
-        self._state.delete(f"agg:{req_id}")
-        with self._requests_lock:
-            self._requests.pop(req_id, None)
 
     def _sigterm_handler(self, _signum, _frame):
         logging.info("SIGTERM signal received, proceed to shutdown the service...")
@@ -99,21 +113,33 @@ class JoinTop:
 
     def _close(self):
         deadline = time.monotonic() + self._TIMEOUT
-        logging.info(f"Waiting up to {self._TIMEOUT} seconds for active threads to finish")
+        logging.info(f"Waiting up to {self._TIMEOUT} seconds for active threads to stop")
 
-        remaining = max(0.0, deadline - time.monotonic())
-        if remaining > 0:
-            if self.publisher.stop(timeout=remaining):
-                logging.warning("Shutdown timed out with still active threads")
-        else:
-            logging.warning("Shutdown timed out with still active threads")
+        timed_out = []
+        components = (
+            ("publisher", self.publisher.stop),
+            ("watchdog", self.watchdog.stop)
+        )
+        for name, stop in components:
+            if stop(timeout=max(0.0, deadline - time.monotonic())):
+                timed_out.append(name)
 
         try:
             self.input_queue.close()
         except Exception:
-            logging.warning("An error occurred while attempting to close a queue")
+            logging.warning("An error occurred while trying to close the input queue")
 
-        logging.info("All resources have been released; goodbye")
+        if timed_out:
+            logging.critical("Shutdown timed out with active components: %s", ", ".join(timed_out))
+        else:
+            logging.info("All resources have been released; goodbye")
+
+
+    def _finish_request(self, req_id: int):
+        self._send_top(req_id)
+        self._state.delete(f"agg:{req_id}")
+        with self._requests_lock:
+            self._requests.pop(req_id, None)
 
     def _merge_top(self, current: list, incoming: list) -> list:
         merged = [*current, *incoming]
@@ -135,7 +161,7 @@ class JoinTop:
             new_top = self._merge_top(current, top)
 
             self._state.put(f"agg:{req_id}", {
-                "stage": AGGREGATE_STAGE,
+                "stage": _AGGREGATE_STAGE,
                 "recv": sorted(new_recv),
                 "top": new_top,
             })
@@ -151,20 +177,21 @@ class JoinTop:
 
         message = message_protocol.internal.serialize(
             opcode=message_protocol.OPCODE_DATA,
-            message_id=zlib.crc32(f"{JOIN_TOP_QUEUE_PREFIX}_{ID}_{req_id}".encode()),
+            message_id=zlib.crc32(f"{JOIN_TOP_PREFIX_QUEUE}_{ID}_{req_id}".encode()),
             req_id=req_id,
             batches=len(top),
             message=[[w, c] for w, c in top],
         )
         eof = message_protocol.internal.serialize(
             opcode=message_protocol.OPCODE_EOF,
-            message_id=zlib.crc32(f"{JOIN_TOP_QUEUE_PREFIX}_{ID}_{req_id}_eof".encode()),
+            message_id=zlib.crc32(f"{JOIN_TOP_PREFIX_QUEUE}_{ID}_{req_id}_eof".encode()),
             req_id=req_id,
             batches=1,
             message=0,
         )
         self.publisher.publish_queue(queue=self._GATEWAY_QUEUE, message=message)
         self.publisher.publish_queue(queue=self._GATEWAY_QUEUE, message=eof)
+
 
     def _handle_data(self, ack: Callable, *args):
         batch_id, req_id, batches, messages = args
@@ -176,7 +203,7 @@ class JoinTop:
             return
         
         fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
-        self._state.put(msg_key, {"stage": PENDING_STAGE, "payload": messages})
+        self._state.put(msg_key, {"stage": _PENDING_STAGE, "payload": messages})
         fault_tolerance.crash(at="AFTER_SAVE_PENDING")
         ack()
         fault_tolerance.crash(at="AFTER_DATA_ACK")
@@ -188,6 +215,7 @@ class JoinTop:
 
         if recv == SUM_COUNT_INSTANCES:
             self._finish_request(req_id)
+
 
     def _process_message(self, message, ack, nack):
         try:
@@ -226,4 +254,4 @@ def main():
     return 0
 
 if __name__ == "__main__":
-    SystemExit(main())
+    raise SystemExit(main())

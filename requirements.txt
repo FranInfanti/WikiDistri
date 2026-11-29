@@ -1,5 +1,6 @@
 pika
 nltk
+docker
 PyYAML
 pyarrow
 kagglehub

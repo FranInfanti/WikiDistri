@@ -13,18 +13,24 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import unquote, urlsplit
 from email.utils import parsedate_to_datetime
-from common import entity, fault_tolerance, message_protocol, middleware, rabbitmq, storage
+from common import entity, fault_tolerance, message_protocol, middleware, rabbitmq, storage, observability
 
+# WATCHDOG ENVs
+WATCHDOG_BASE_PORT = int(os.environ.get(WATCHDOG_BASE_PORT, 5000))
+WATCHDOG_HOST = os.environ.get(WATCHDOG_HOST, "0.0.0.0")
+
+# IMAGE_DOWNLOADER ENVs
 ID = int(os.environ["ID"])
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "1000"))
+IMAGE_DOWNLOADER_CACHE_DIR = os.environ.get("IMAGE_DOWNLOADER_CACHE_DIR", "tmp/cache")
+CACHE_TTL_SECONDS = int(os.environ.get("IMAGE_DOWNLOADER_CACHE_TTL", str(24 * 3600)))
+
+# RABBITMQ ENVs
 MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
-GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 IMAGE_DOWNLOADER_INSTANCES = int(os.environ.get("IMAGE_DOWNLOADER_INSTANCES", 1))
 IMAGE_DOWNLOADER_PREFIX = os.environ.get("IMAGE_DOWNLOADER_PREFIX", "image_downloader")
 IMAGE_DOWNLOADER_QUEUE_PREFIX = os.environ.get("IMAGE_DOWNLOADER_QUEUE_PREFIX", "image_downloader_queue")
-
-IMAGE_DOWNLOADER_CACHE_DIR = os.environ.get("IMAGE_DOWNLOADER_CACHE_DIR", "tmp/cache")
-CACHE_TTL_SECONDS = int(os.environ.get("IMAGE_DOWNLOADER_CACHE_TTL", str(24 * 3600)))
+GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 
 # Single store for per-message idempotency and crash recovery. Keys:
 #   "data:{req_id}:{batch_id}" -> DATA batches
@@ -35,15 +41,14 @@ CACHE_TTL_SECONDS = int(os.environ.get("IMAGE_DOWNLOADER_CACHE_TTL", str(24 * 36
 #       EOF_COMPLETED : {"stage": EOF_COMPLETED}
 IMAGE_DOWNLOADER_STATE_PATH = os.environ.get("IMAGE_DOWNLOADER_STATE_PATH", "tmp/state.json")
 
-PENDING_STAGE = "PENDING"
-COMPLETED_STAGE = "COMPLETED"
-EOF_PENDING_STAGE = "EOF_PENDING"
-EOF_COMPLETED_STAGE = "EOF_COMPLETED"
+_PENDING_STAGE = "PENDING"
+_COMPLETED_STAGE = "COMPLETED"
+_EOF_PENDING_STAGE = "EOF_PENDING"
+_EOF_COMPLETED_STAGE = "EOF_COMPLETED"
 
-
-HTTP_RETRIES = 3
-THUMBNAIL_WIDTH = 1024
-WIKIMEDIA_API_URL = "https://commons.wikimedia.org/w/api.php"
+_HTTP_RETRIES = 3
+_THUMBNAIL_WIDTH = 1024
+_WIKIMEDIA_API_URL = "https://commons.wikimedia.org/w/api.php"
 
 def _get(session: requests.Session, url: str, timeout: float, params: dict | None = None):
 
@@ -64,9 +69,9 @@ def _get(session: requests.Session, url: str, timeout: float, params: dict | Non
                 return fallback
 
     headers = {"User-Agent": "WikiDistri/1.0 (finfanti@fi.uba.ar)"}
-    for attempt in range(HTTP_RETRIES + 1):
+    for attempt in range(_HTTP_RETRIES + 1):
         response = session.get(url=url, headers=headers, params=params, timeout=timeout)
-        if response.status_code != 429 or attempt == HTTP_RETRIES:
+        if response.status_code != 429 or attempt == _HTTP_RETRIES:
             response.raise_for_status()
             return response
 
@@ -74,7 +79,6 @@ def _get(session: requests.Session, url: str, timeout: float, params: dict | Non
         response.close()
         logging.warning("Wikimedia returned HTTP 429; retrying in %.1f seconds", delay)
         time.sleep(delay)
-
 
 def _download(session: requests.Session, url: str, timeout: float):
     
@@ -85,7 +89,7 @@ def _download(session: requests.Session, url: str, timeout: float):
 
         response = _get(
             session=session,
-            url=WIKIMEDIA_API_URL,
+            url=_WIKIMEDIA_API_URL,
             timeout=timeout,
             params={
                 "action": "query",
@@ -93,7 +97,7 @@ def _download(session: requests.Session, url: str, timeout: float):
                 "formatversion": 2,
                 "prop": "imageinfo",
                 "iiprop": "url",
-                "iiurlwidth": THUMBNAIL_WIDTH,
+                "iiurlwidth": _THUMBNAIL_WIDTH,
                 "titles": f"File:{filename}",
             },
         )
@@ -112,7 +116,6 @@ def _download(session: requests.Session, url: str, timeout: float):
     image_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip()
 
     return thumbnail_url, image, image_type
-
 
 class ImageDownloader:
     _TIMEOUT = 5.0
@@ -153,10 +156,20 @@ class ImageDownloader:
             queue_name=f"{IMAGE_DOWNLOADER_QUEUE_PREFIX}_{ID}",
         )
 
+        self.watchdog = observability.Watchdog(
+            host=WATCHDOG_HOST,
+            port=WATCHDOG_BASE_PORT + ID,
+            instances=[
+                (f"{IMAGE_DOWNLOADER_PREFIX}_{i}", WATCHDOG_BASE_PORT + i)
+                for i in range(IMAGE_DOWNLOADER_INSTANCES)
+            ],
+        )
+        self.watchdog.start()
+
         self.__post_init__()
 
     def __post_init__(self):
-        for msg_key in self._state.pending(COMPLETED_STAGE):
+        for msg_key in self._state.pending(_COMPLETED_STAGE):
             try:
                 _, req_id_str, _ = msg_key.split(":", 2)
                 req_id = int(req_id_str)
@@ -168,7 +181,7 @@ class ImageDownloader:
             tracker = self._get_tracker(req_id)
             tracker.record_recv(rec.get("recv_delta", 0))
 
-        for msg_key in self._state.pending(PENDING_STAGE):
+        for msg_key in self._state.pending(_PENDING_STAGE):
             try:
                 _, req_id_str, batch_id_str = msg_key.split(":", 2)
                 req_id = int(req_id_str)
@@ -191,7 +204,7 @@ class ImageDownloader:
             recv = self._download_image(batch_id, req_id, None, payload)
 
             self._state.put(msg_key, {
-                "stage": COMPLETED_STAGE,
+                "stage": _COMPLETED_STAGE,
                 "recv_delta": recv,
             })
             self._cache.delete_batch(payload)
@@ -202,7 +215,7 @@ class ImageDownloader:
 
         self._cache.sweep()
 
-        for eof_key in self._state.pending(EOF_PENDING_STAGE):
+        for eof_key in self._state.pending(_EOF_PENDING_STAGE):
             try:
                 _, req_id_str, _ = eof_key.split(":", 2)
                 req_id = int(req_id_str)
@@ -217,7 +230,7 @@ class ImageDownloader:
             self._pending_eof[req_id] = eof_key
             already_finished = self.coordinator.on_eof(req_id=req_id, expected_messages=expected)
             if already_finished:
-                self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
+                self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
                 self._pending_eof.pop(req_id, None)
 
 
@@ -248,6 +261,7 @@ class ImageDownloader:
         components = (
             ("coordinator", self.coordinator.stop),
             ("publisher", self.publisher.stop),
+            ("watchdog", self.watchdog.stop)
         )
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
@@ -371,7 +385,7 @@ class ImageDownloader:
             ),
         )
 
-        self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
+        self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
         self._pending_eof.pop(req_id, None)
 
         with self._trackers_lock:
@@ -389,7 +403,7 @@ class ImageDownloader:
             return
 
         fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
-        self._state.put(msg_key, {"stage": PENDING_STAGE, "payload": messages})
+        self._state.put(msg_key, {"stage": _PENDING_STAGE, "payload": messages})
         fault_tolerance.crash(at="AFTER_SAVE_PENDING")
 
         ack()
@@ -399,7 +413,7 @@ class ImageDownloader:
         fault_tolerance.crash(at="AFTER_DATA_PROCESSED")
 
         self._state.put(msg_key, {
-            "stage": COMPLETED_STAGE,
+            "stage": _COMPLETED_STAGE,
             "recv_delta": recv,
         })
         fault_tolerance.crash(at="AFTER_DATA_COMPLETED")
@@ -421,7 +435,7 @@ class ImageDownloader:
 
         fault_tolerance.crash(at="BEFORE_SAVE_EOF")
         self._state.put(eof_key, {
-            "stage": EOF_PENDING_STAGE,
+            "stage": _EOF_PENDING_STAGE,
             "expected": expected_messages,
             "batch_id": batch_id,
         })
@@ -434,9 +448,10 @@ class ImageDownloader:
 
         already_finished = self.coordinator.on_eof(req_id=req_id, expected_messages=expected_messages)
         if already_finished:
-            self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
+            self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
             self._pending_eof.pop(req_id, None)
         fault_tolerance.crash(at="AFTER_STARTING_EOF")
+
 
     def _process_message(self, message, ack, nack):
         opcode, *args = message_protocol.internal.deserialize(message)
@@ -452,7 +467,6 @@ class ImageDownloader:
             logging.exception("An error occured while processing a message")
             nack()
 
-
     def start(self):
         try:
             logging.info("Waiting to receive messages...")
@@ -464,7 +478,6 @@ class ImageDownloader:
             logging.debug("Interrupted by the SIGTERM signal")
         finally:
             self._close()
-
 
 def main():
     logging.basicConfig(
@@ -479,4 +492,4 @@ def main():
     return 0
 
 if __name__ == "__main__":
-    SystemExit(main())
+    raise SystemExit(main())
