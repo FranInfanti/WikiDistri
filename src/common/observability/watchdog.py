@@ -8,7 +8,6 @@ from collections.abc import Callable
 
 from common import message_protocol
 
-GRACE_PHASE = "GRACE_PHASE"
 LEADER_PHASE = "LEADER_PHASE"
 ELECTION_PHASE = "ELECTION_TIMEOUT"
 CANDIDATE_PHASE = "CANDIDATE_PHASE"
@@ -19,20 +18,20 @@ class State(Enum):
     LEADER = auto()
 
 class Watchdog:
-    _GRACE_TIMEOUT = 6.0
+    _CANDIDATE_TIMEOUT = 6.0
     _ELECTION_TIMEOUT = 20.0
     _HEARTBEAT_INTERVAL = 3.0
     
     def __init__(self, host: str, port: int, instances: list):
         self.host = host
-        self.port = port + 10000
+        self.port = port
         self.instances = instances
 
         self._id = port
 
         self._peers = {
-            peer_port: (peer_host, peer_port + 10000)
-            for peer_host, peer_port in instances
+            peer_port: (peer_host, peer_port)
+            for peer_host, peer_port in self.instances
             if peer_port != port
         }
 
@@ -49,7 +48,6 @@ class Watchdog:
         self._voted_for = None
         self._votes_recv = None
         self._state = State.FOLLOWER 
-        self._election_alarm = random.uniform(0.30, 0.60)
 
         self._last_seen = {}
         self._node_status = {}
@@ -76,6 +74,9 @@ class Watchdog:
             int.from_bytes(node_id_bytes, byteorder=message_protocol.ENDIANNESS),
         )
 
+    @staticmethod
+    def _election_alarm() -> float:
+        return random.uniform(1.0, 3.0)
 
     def _schedule(self, kind: str, timeout: float, fn: Callable):
         def run():
@@ -102,22 +103,38 @@ class Watchdog:
             timer = self._timers.pop(kind, None)
         if timer:
             timer.cancel()
+            logging.debug(f"Cancelled timer kind={kind}")
 
 
     def _send_to_peer(self, peer_id: int, opcode: int, message: bytes, batches: int):
         addr = self._peers.get(peer_id)
         if addr is None:
+            logging.warning("Unknown peer_%s; skipping it", peer_id)
             return
+
         with self._conn_lock:
             sock = self._send_socket.get(peer_id)
             if sock is None:
+                logging.debug("I need to connect first to peer_%s in order to send a message", peer_id)
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 try:
-                    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    sock.settimeout(1.0)
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                    sock.setsockopt(
+                        socket.IPPROTO_TCP,
+                        getattr(socket, "TCP_USER_TIMEOUT", 18),
+                        5000,
+                    )
                     sock.connect(addr)
                     self._send_socket[peer_id] = sock
-                except OSError:
+                except OSError as exc:
+                    logging.warning(
+                        "Failed to connect to peer_%s at %s:%s: %s",
+                        peer_id, addr[0], addr[1], exc,
+                    )
                     self._close_socket(sock)
                     return
+
         try:
             message_protocol.external.send_message(
                 client_socket=sock,
@@ -125,7 +142,8 @@ class Watchdog:
                 opcode=opcode,
                 batches=batches,
             )
-        except Exception:
+        except Exception as exc:
+            logging.warning("The message could not be sent to peer_%s: %s", peer_id, exc)
             with self._conn_lock:
                 if self._send_socket.get(peer_id) is sock:
                     del self._send_socket[peer_id]
@@ -133,7 +151,12 @@ class Watchdog:
 
     def _broadcast(self, opcode: int, message: bytes, batches: int):
         for peer_id in self._peers:
-            self._send_to_peer(peer_id, opcode, message, batches)
+            self._send_to_peer(
+                peer_id=peer_id, 
+                opcode=opcode, 
+                message=message, 
+                batches=batches
+            )
 
 
     def _send_vote_response(self, id: int):
@@ -150,20 +173,32 @@ class Watchdog:
             message=vote_message,
             batches=2,
         )
+        logging.debug(f"VOTE_RESPONSE message has been sended to peer_{id}")
 
     def _recv_vote_response(self, batches: int, payload: bytes):
         term, node_id = self._decode_term_and_id(batches, payload)
+        logging.debug(
+            "Received VOTE_RESPONSE from peer_%s with term: %s",
+            node_id,
+            term,
+        )
         
         if term > self._current_term:
             self._cancel(kind=ELECTION_PHASE)
             
+            logging.debug(
+                "The VOTE_RESPONSE received has a greater term: %s, aborting election from peer_%s",
+                term,
+                self._id,
+            )
+
             self._voted_for = None
             self._current_term = term
             self._state = State.FOLLOWER
 
             self._schedule(
-                kind=f"{GRACE_PHASE}_{self._current_term}", # it's either greater or equal
-                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                kind=f"{CANDIDATE_PHASE}_{self._current_term}", # it's either greater or equal
+                timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                 fn=self._send_vote_request
             )
             return
@@ -173,14 +208,14 @@ class Watchdog:
 
         if term < self._current_term:
             logging.warning(
-                "Vote response does not belong to this election; expected at least term: %s, received: %s",
+                "VOTE_RESPONSE does not belong to this election; expected at least term: %s, received: %s",
                 self._current_term,
                 term
             )
             return
 
         logging.debug(
-            "Vote received by node_id=%s for term=%s",
+            "VOTE_RESPONSE granted from peer_%s for term: %s",
             node_id,
             self._current_term
         )
@@ -190,7 +225,8 @@ class Watchdog:
         majority_votes = len(self.instances) // 2
         if len(self._votes_recv) > majority_votes:
             logging.info(
-                "Majority votes received; i'm the new leader",
+                "Majority votes received; i'm the new leader for the term: %s",
+                self._current_term
             )
             self._cancel(kind=ELECTION_PHASE)
             
@@ -208,6 +244,8 @@ class Watchdog:
 
         self._voted_for = self._id
         self._votes_recv = {self._id}
+        
+        logging.debug("Starting election as peer_%s with term: %s", self._id, self._current_term)
 
         vote_message = message_protocol.batching.batch_messages(
             messages=[
@@ -222,6 +260,7 @@ class Watchdog:
             batches=2,
         )
         
+        logging.debug(f"Waiting up to {self._ELECTION_TIMEOUT} to finish the election")
         self._schedule(
             kind=ELECTION_PHASE, 
             timeout=self._ELECTION_TIMEOUT, 
@@ -230,10 +269,13 @@ class Watchdog:
 
     def _recv_vote_request(self, batches: int, payload: bytes):
         term, id = self._decode_term_and_id(batches, payload)
+        logging.debug(
+            "Received VOTE_REQUEST from peer_%s with term: %s", id, term,
+        )
 
         if term < self._current_term:
             logging.warning(
-                "Vote request does not belong to this election; expected at least term: %s, received: %s",
+                "VOTE_REQUEST does not belong to this election; expected at least term: %s, received: %s",
                 self._current_term,
                 term
             )
@@ -242,27 +284,28 @@ class Watchdog:
 
         if term > self._current_term:
             logging.warning(
-                "A vote request was received from a greater term; the vote is granted. Current term: %s, received: %s",
+                "A VOTE_REQUEST was received from a greater term; current term: %s, received: %s",
                 self._current_term,
                 term
             )
             self._cancel(kind=LEADER_PHASE)
             self._cancel(kind=ELECTION_PHASE)
-            self._cancel(kind=f"{GRACE_PHASE}_{self._current_term}")
+            self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
 
             self._voted_for = None
             self._current_term = term
             self._state = State.FOLLOWER
 
         if self._voted_for is None:
-            self._cancel(kind=f"{GRACE_PHASE}_{self._current_term}")
+            self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
 
             self._voted_for = id
+            logging.debug("Granting VOTE_REQUEST to peer_%s for term: %s", id, self._current_term)
             self._send_vote_response(id)
 
             self._schedule(
-                kind=f"{GRACE_PHASE}_{self._current_term}", # it's either greater or equal
-                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                kind=f"{CANDIDATE_PHASE}_{self._current_term}", # it's either greater or equal
+                timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                 fn=self._send_vote_request
             )
 
@@ -287,7 +330,7 @@ class Watchdog:
 
         if term > self._current_term:
             logging.warning(
-                "I'm no longer the current leader; current term: %s, received term: %s",
+                "Received OPCODE_HEARTBEAT_RESPONSE, current term: %s, received term: %s; abort being leader",
                 self._current_term,
                 term
             )
@@ -298,8 +341,8 @@ class Watchdog:
             self._state = State.FOLLOWER
             
             self._schedule(
-                kind=f"{GRACE_PHASE}_{term}", # it's either greater or equal
-                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                kind=f"{CANDIDATE_PHASE}_{term}", # it's either greater or equal
+                timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                 fn=self._send_vote_request
             )
 
@@ -333,21 +376,22 @@ class Watchdog:
 
         if term < self._current_term:
             logging.warning(
-                "Heartbeat received does not belong to this term; expected at least: %s, received: %s",
+                "OPCODE_HEARTBEAT_REQUEST received does not belong to this term; expected at least: %s, received: %s",
                 self._current_term,
                 term
             )
-            self._cancel(kind=f"{GRACE_PHASE}_{term}")
+            self._cancel(kind=f"{CANDIDATE_PHASE}_{term}")
             self._send_heartbeat_response(id=id)
             return
 
         if term > self._current_term:
-            logging.info(
-                "Received heartbeat from a greater term; current term: %s, new term: %s",
+            logging.warning(
+                "Received OPCODE_HEARTBEAT_REQUEST from a greater term; current term: %s, new term: %s",
                 self._current_term,
                 term
             )
-            self._cancel(kind=f"{GRACE_PHASE}_{self._current_term}")
+            self._cancel(kind=ELECTION_PHASE)
+            self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
 
             self._voted_for = None
             self._current_term = term
@@ -355,8 +399,8 @@ class Watchdog:
         self._state = State.FOLLOWER
         self._send_heartbeat_response(id=id)
         self._schedule(
-            kind=f"{GRACE_PHASE}_{term}", # it's either greater or equal
-            timeout=self._GRACE_TIMEOUT + self._election_alarm,
+            kind=f"{CANDIDATE_PHASE}_{term}",
+            timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
             fn=self._send_vote_request
         )
 
@@ -373,7 +417,7 @@ class Watchdog:
                 opcode, batches, payload = message_protocol.external.recv_message(conn)
                 handler = handlers.get(opcode)
                 if handler is None:
-                    logging.warning("Unknown watchdog opcode=%s", opcode)
+                    logging.warning(f"Unknown opcode received: {opcode}")
                     continue
                 with self._state_lock:
                     handler(batches, payload)
@@ -391,14 +435,18 @@ class Watchdog:
                 if self._is_running:
                     logging.exception("Watchdog accept loop failed")
                 break
+            
+            logging.debug("Accepted watchdog peer connection")
             with self._conn_lock:
                 self._accepted_sockets.append(conn)
+            
             thread = threading.Thread(
                 target=self._handle_peer,
                 args=(conn,),
                 name="Watchdog-Peer",
                 daemon=True,
             )
+
             self._threads.append(thread)
             thread.start()
 
@@ -419,14 +467,20 @@ class Watchdog:
         self._threads.append(accept_thread)
         accept_thread.start()
 
+        election_alarm = self._election_alarm()
+        logging.debug(
+            f"Schedule a {CANDIDATE_PHASE}_{self._current_term} in {self._CANDIDATE_TIMEOUT + election_alarm}"
+        )
+
         with self._state_lock:
             self._schedule(
-                kind=f"{GRACE_PHASE}_{self._current_term}",
-                timeout=self._GRACE_TIMEOUT + self._election_alarm,
+                kind=f"{CANDIDATE_PHASE}_{self._current_term}",
+                timeout=self._CANDIDATE_TIMEOUT + election_alarm,
                 fn=self._send_vote_request,
             )
 
     def close(self, timeout: float = 5.0):
+        logging.debug("Closing watchdog id=%s", self._id)
         self._is_running = False
 
         with self._timers_lock:
