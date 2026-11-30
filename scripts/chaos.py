@@ -1,16 +1,11 @@
 """
-Crashea procesos en puntos concretos del código (fault_tolerance.crash) desde un único script.
-- Puntos DATA (con timeout): arman un candidato disponible y desarman si vence el timeout.
-- Puntos EOF (timeout=None): arman a todos los contenedores vivos del alcance y esperan sin
-  bloquear el loop principal.
+Crashea procesos en puntos concretos del código (fault_tolerance.crash) por grupo:
+- EOF (timeout=None): arma 1 contenedor del grupo y lo reserva como eof_proc.
+- DATA (con timeout): arma entre los restantes (n-1) del grupo, sin pisar el eof_proc
+  y respetando el mínimo de contenedores vivos.
 
 Por defecto NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
 Con --restart levanta el contenedor caído (docker start) a los --restart-min..--restart-max segundos.
-
-Ejemplos:
-    python chaos.py --processes readers filters --interval 15 --jitter 5
-    python chaos.py --processes readers --points BEFORE_SAVE_EOF AFTER_EOF_ACK
-    python chaos.py --restart --restart-min 10 --restart-max 30 --max-crashes 20
 """
 
 import argparse
@@ -66,8 +61,6 @@ DEFAULT_POINTS = [
     "BEFORE_SAVE_EOF",
     "AFTER_SAVE_EOF",
     "AFTER_EOF_ACK",
-    "BEFORE_EOF_COMPLETED",
-    "AFTER_EOF_COMPLETED"
 ]
 
 def log(msg: str) -> None:
@@ -76,8 +69,6 @@ def log(msg: str) -> None:
 def group_of(name: str) -> str:
     return PROCESS_TO_GROUP.get(name, f"standalone:{name}")
 
-def is_eof_point(point: str, timeout: float | None) -> bool:
-    return timeout is None or "EOF" in point
 
 def resolve_processes(items: list[str] | None) -> list[str]:
     if not items:
@@ -102,6 +93,9 @@ def get_point_timeout(point: str, override_data_timeout: float | None) -> float 
     if timeout is not None and override_data_timeout is not None:
         return override_data_timeout
     return timeout
+
+def is_eof_point(point: str, override_data_timeout: float | None) -> bool:
+    return get_point_timeout(point, override_data_timeout) is None
 
 def is_running(name: str) -> bool:
     out = subprocess.run(
@@ -211,7 +205,7 @@ class Restarter:
             self._run(name)
 
 class ChaosCoordinator:
-    """Coordina disparos DATA (acotados) y EOF (en todos los vivos), cortes y métricas."""
+    """Gestiona 1 EOF por grupo y disparos DATA entre los restantes (n-1) del grupo."""
 
     def __init__(
         self,
@@ -227,8 +221,8 @@ class ChaosCoordinator:
         self.restarter = restarter
         self.stop_event = stop_event
         self.lock = threading.Lock()
-        self.armed_procs: set[str] = set()
-        self.eof_active = False
+        self.eof_by_group: dict[str, str] = {}
+        self.data_by_proc: set[str] = set()
         self.threads: list[threading.Thread] = []
         self.crashed = Counter()
         self.missed = Counter()
@@ -239,32 +233,37 @@ class ChaosCoordinator:
         with self.lock:
             return bool(self.max_crashes and self.total >= self.max_crashes)
 
-    def has_eof_active(self) -> bool:
+    def get_eof_proc(self, grp: str) -> str | None:
         with self.lock:
-            return self.eof_active
+            return self.eof_by_group.get(grp)
 
     def busy_procs(self) -> set[str]:
         with self.lock:
-            return set(self.armed_procs)
+            return set(self.eof_by_group.values()) | set(self.data_by_proc)
 
-    def try_arm_proc(self, name: str, point: str, is_eof: bool) -> bool:
+    def try_arm(self, name: str, point: str, is_eof: bool) -> bool:
+        grp = group_of(name)
         with self.lock:
-            if name in self.armed_procs:
+            if name in self.data_by_proc or name in self.eof_by_group.values():
+                return False
+            if is_eof and grp in self.eof_by_group:
                 return False
             if not arm(self.via, self.control_dir, name, point):
                 return False
-            self.armed_procs.add(name)
             if is_eof:
-                self.eof_active = True
+                self.eof_by_group[grp] = name
+            else:
+                self.data_by_proc.add(name)
             return True
 
-    def release_proc(self, name: str, is_eof: bool) -> None:
+    def release(self, name: str, is_eof: bool) -> None:
+        grp = group_of(name)
         with self.lock:
-            self.armed_procs.discard(name)
-            if is_eof and not any(
-                t.is_alive() and getattr(t, "_is_eof", False) for t in self.threads
-            ):
-                self.eof_active = False
+            if is_eof:
+                if self.eof_by_group.get(grp) == name:
+                    del self.eof_by_group[grp]
+            else:
+                self.data_by_proc.discard(name)
 
     def spawn_watch(self, name: str, point: str, timeout: float | None, is_eof: bool) -> None:
         t = threading.Thread(
@@ -272,7 +271,6 @@ class ChaosCoordinator:
             args=(name, point, timeout, is_eof),
             daemon=True,
         )
-        t._is_eof = is_eof  # type: ignore[attr-defined]
         with self.lock:
             self.threads.append(t)
         t.start()
@@ -314,7 +312,7 @@ class ChaosCoordinator:
                         self.missed[(name, point)] += 1
                     log(f"no se alcanzó {point} en [{grp}] {name} ({timeout}s); desarmado")
         finally:
-            self.release_proc(name, is_eof)
+            self.release(name, is_eof)
 
     def disarm_all_active(self) -> None:
         for proc in self.busy_procs():
@@ -353,7 +351,12 @@ def main() -> int:
     ap.add_argument("--jitter", type=float, default=0, help="0..jitter extra por ronda")
     ap.add_argument("--mode", choices=("random", "round-robin"), default="random")
     ap.add_argument("--max-crashes", type=int, default=0, help="0 = sin límite")
-    ap.add_argument("--min-alive", type=int, default=1, help="no arma si quedarían menos de N vivos")
+    ap.add_argument(
+        "--min-alive",
+        type=int,
+        default=1,
+        help="mínimo de contenedores vivos que deben quedar en el grupo tras crashear",
+    )
     ap.add_argument("--restart", action="store_true", help="levanta el contenedor caído")
     ap.add_argument("--restart-min", type=float, default=10)
     ap.add_argument("--restart-max", type=float, default=30)
@@ -368,6 +371,9 @@ def main() -> int:
     processes = resolve_processes(args.processes)
     if not processes:
         ap.error("no hay procesos configurados")
+
+    eof_points = [pt for pt in args.points if is_eof_point(pt, args.data_timeout)]
+    data_points = [pt for pt in args.points if not is_eof_point(pt, args.data_timeout)]
 
     via = args.arm_via
     if args.control_dir is None:
@@ -398,49 +404,88 @@ def main() -> int:
                 break
 
             busy = coord.busy_procs()
-            running = [p for p in processes if p not in busy and is_running(p)]
-            if len(running) <= args.min_alive:
-                log(
-                    f"disponibles={len(running)} (armados={len(busy)}, "
-                    f"min-alive={args.min_alive}); salteo"
-                )
+            alive_by_group: dict[str, list[str]] = {}
+            for p in processes:
+                if is_running(p):
+                    alive_by_group.setdefault(group_of(p), []).append(p)
+
+            total_alive = sum(len(v) for v in alive_by_group.values())
+            if total_alive < max(1, args.min_alive):
+                log(f"pocos vivos en total ({total_alive}); salteo")
                 continue
 
             point = rng.choice(args.points) if args.mode == "random" else next(rr_points)
             timeout = get_point_timeout(point, args.data_timeout)
-            eof_mode = is_eof_point(point, timeout)
+            want_eof = is_eof_point(point, args.data_timeout)
 
-            if eof_mode:
-                if coord.has_eof_active():
-                    log(f"ya hay un disparo EOF activo; salteo {point}")
-                    continue
-                armed_count = 0
-                for name in running:
-                    if coord.try_arm_proc(name, point, is_eof=True):
-                        armed_count += 1
-                        log(f"armado EOF [{group_of(name)}] {name} en {point} (sin timeout)")
-                        coord.spawn_watch(name, point, None, is_eof=True)
-                    else:
-                        log(f"no se pudo armar EOF en {name}; salteo ese contenedor")
-                if armed_count == 0:
-                    log(f"no se armó ningún contenedor para {point}")
-            else:
-                if args.mode == "random":
-                    name = rng.choice(running)
-                else:
-                    candidates = [
-                        p for _ in range(len(processes))
-                        for p in [next(rr_procs)]
-                        if p in running
-                    ]
-                    if not candidates:
+            armed_this_round = False
+
+            if want_eof and eof_points:
+                eligible_eof: list[tuple[str, list[str]]] = []
+                for grp, members in alive_by_group.items():
+                    if len(members) < max(1, args.min_alive):
                         continue
-                    name = candidates[0]
+                    if coord.get_eof_proc(grp) is not None:
+                        continue
+                    free_members = [m for m in members if m not in busy]
+                    if free_members:
+                        eligible_eof.append((grp, free_members))
 
-                if not coord.try_arm_proc(name, point, is_eof=False):
-                    continue
-                log(f"armado DATA [{group_of(name)}] {name} en {point} ({timeout}s)")
-                coord.spawn_watch(name, point, timeout, is_eof=False)
+                if eligible_eof:
+                    grp, free_members = rng.choice(eligible_eof)
+                    name = rng.choice(free_members) if args.mode == "random" else free_members[0]
+                    if coord.try_arm(name, point, is_eof=True):
+                        log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
+                        coord.spawn_watch(name, point, None, is_eof=True)
+                        armed_this_round = True
+                elif data_points:
+                    # Si no hay grupo libre para EOF, caemos en DATA para no desperdiciar la ronda.
+                    point = rng.choice(data_points)
+                    timeout = get_point_timeout(point, args.data_timeout)
+                    want_eof = False
+
+            if not want_eof and data_points:
+                # Elegimos DATA entre los n-1 del grupo (excluyendo el que tenga EOF armado).
+                eligible_data: list[tuple[str, list[str]]] = []
+                for grp, members in alive_by_group.items():
+                    if len(members) <= args.min_alive:
+                        continue
+                    eof_proc = coord.get_eof_proc(grp)
+                    pool = [
+                        m for m in members
+                        if m != eof_proc and m not in busy
+                    ]
+                    if pool:
+                        eligible_data.append((grp, pool))
+
+                if eligible_data:
+                    if args.mode == "random":
+                        grp, pool = rng.choice(eligible_data)
+                        name = rng.choice(pool)
+                    else:
+                        chosen = None
+                        for _ in range(len(processes)):
+                            cand = next(rr_procs)
+                            c_grp = group_of(cand)
+                            for g, pool in eligible_data:
+                                if g == c_grp and cand in pool:
+                                    chosen = (g, cand)
+                                    break
+                            if chosen:
+                                break
+                        if chosen is None:
+                            grp, pool = eligible_data[0]
+                            name = pool[0]
+                        else:
+                            grp, name = chosen
+
+                    if coord.try_arm(name, point, is_eof=False):
+                        log(f"armado DATA [{grp}] {name} en {point} ({timeout}s)")
+                        coord.spawn_watch(name, point, timeout, is_eof=False)
+                        armed_this_round = True
+
+            if not armed_this_round:
+                log(f"sin candidatos elegibles en esta ronda (punto={point}); salteo")
     except KeyboardInterrupt:
         log("interrumpido")
     finally:
