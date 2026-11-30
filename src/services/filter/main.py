@@ -8,15 +8,22 @@ import threading
 
 from datetime import datetime
 from collections.abc import Callable
-from common import entity, message_protocol, middleware, rabbitmq, storage, fault_tolerance
+from common import entity, message_protocol, middleware, rabbitmq, storage, fault_tolerance, observability
 
+# WATCHDOG ENVs
+WATCHDOG_HOST = os.environ.get("WATCHDOG_HOST", "0.0.0.0")
+WATCHDOG_BASE_PORT = int(os.environ.get("WATCHDOG_BASE_PORT", 5000))
+
+# FILTER ENVs
 ID = int(os.environ["ID"])
 BATCH_SIZE = int(os.environ.get("BATCH_SIZE", "1000"))
+
+# RABBITMQ ENVs
 MOM_HOST = os.environ.get("MOM_HOST", "rabbitmq")
-GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 FILTER_INSTANCES = int(os.environ.get("FILTER_INSTANCES", 1))
 FILTER_PREFIX = os.environ.get("FILTER_PREFIX", "filter")
-FILTER_QUEUE_PREFIX = os.environ.get("FILTER_QUEUE_PREFIX", "filter_queue")
+FILTER_PREFIX_QUEUE = os.environ.get("FILTER_PREFIX_QUEUE", "filter_queue")
+GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 IMAGE_DOWNLOADER_INSTANCES = int(os.environ.get("IMAGE_DOWNLOADER_INSTANCES", 1))
 IMAGE_DOWNLOADER_PREFIX = os.environ.get("IMAGE_DOWNLOADER_PREFIX", "image_downloader_queue")
 
@@ -29,10 +36,10 @@ IMAGE_DOWNLOADER_PREFIX = os.environ.get("IMAGE_DOWNLOADER_PREFIX", "image_downl
 #       EOF_COMPLETED : {"stage": EOF_COMPLETED}
 FILTER_STATE_PATH = os.environ.get("FILTER_STATE_PATH", f"tmp/state.json")
 
-PENDING_STAGE = "PENDING"
-COMPLETED_STAGE = "COMPLETED"
-EOF_PENDING_STAGE = "EOF_PENDING"
-EOF_COMPLETED_STAGE = "EOF_COMPLETED"
+_PENDING_STAGE = "PENDING"
+_COMPLETED_STAGE = "COMPLETED"
+_EOF_PENDING_STAGE = "EOF_PENDING"
+_EOF_COMPLETED_STAGE = "EOF_COMPLETED"
 
 def section_contains(sections: str | None, *words: str):
     if not sections:
@@ -54,16 +61,6 @@ class Filter:
     def __init__(self):
         signal.signal(signal.SIGTERM, self._sigterm_handler)
 
-        self.image_downloader_queue_names = [f"{IMAGE_DOWNLOADER_PREFIX}_{i}" for i in range(IMAGE_DOWNLOADER_INSTANCES)]
-        self.publisher_downloader = rabbitmq.RabbitPublisher(
-            host=MOM_HOST,
-            queues=[*self.image_downloader_queue_names],
-        )
-        self.publisher_gateway = rabbitmq.RabbitPublisher(
-            host=MOM_HOST,
-            queues=[self._GATEWAY_QUEUE],
-        )
-
         self._is_running = True
 
         # In-memory trackers keyed by req_id. Rebuilt from _state deltas
@@ -71,14 +68,19 @@ class Filter:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        # Single persistent store: handles both idempotency and the data
-        # needed to rebuild in-memory trackers after a crash.
         self._state = storage.AtomicStore(FILTER_STATE_PATH)
-
-        # Maps req_id → eof_key (the _state key for that client's pending
-        # EOF). Written by the consumer thread before coordinator.on_eof();
-        # read by the coordinator thread in _on_recv_all.
         self._pending_eof: dict[int, str] = {}
+
+        self.image_downloader_queue_names = [f"{IMAGE_DOWNLOADER_PREFIX}_{i}" for i in range(IMAGE_DOWNLOADER_INSTANCES)]
+        self.publisher_downloader = rabbitmq.RabbitPublisher(
+            host=MOM_HOST,
+            queues=[*self.image_downloader_queue_names],
+        )
+
+        self.publisher_gateway = rabbitmq.RabbitPublisher(
+            host=MOM_HOST,
+            queues=[self._GATEWAY_QUEUE],
+        )
 
         self.coordinator = rabbitmq.RabbitCoordinator(
             id=ID,
@@ -93,14 +95,24 @@ class Filter:
 
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
             host=MOM_HOST,
-            queue_name=f"{FILTER_QUEUE_PREFIX}_{ID}"
+            queue_name=f"{FILTER_PREFIX_QUEUE}_{ID}"
         )
+
+        self.watchdog = observability.Watchdog(
+            host=WATCHDOG_HOST,
+            port=WATCHDOG_BASE_PORT + ID,
+            instances=[
+                (f"{FILTER_PREFIX}_{i}", WATCHDOG_BASE_PORT + i)
+                for i in range(FILTER_INSTANCES)
+            ],
+        )
+        self.watchdog.start()
 
         self.__post_init__()
 
     def __post_init__(self):
         # Reconstruct tracker totals by summing the deltas of every COMPLETED data batch.
-        for msg_key in self._state.pending(COMPLETED_STAGE):
+        for msg_key in self._state.pending(_COMPLETED_STAGE):
             try:
                 _, req_id_str, _ = msg_key.split(":")
                 req_id = int(req_id_str)
@@ -114,7 +126,7 @@ class Filter:
             tracker.record_sent(IMAGE_DOWNLOADER_PREFIX, rec.get("sent_delta", 0))
 
         # Replay any DATA batch that was ACKed but not yet COMPLETED.
-        for msg_key in self._state.pending(PENDING_STAGE):
+        for msg_key in self._state.pending(_PENDING_STAGE):
             try:
                 _, req_id_str, batch_id_str = msg_key.split(":")
                 req_id = int(req_id_str)
@@ -136,7 +148,7 @@ class Filter:
             recv, sent = self._filter_message(batch_id, req_id, None, payload)
 
             self._state.put(msg_key, {
-                "stage": COMPLETED_STAGE,
+                "stage": _COMPLETED_STAGE,
                 "recv_delta": recv,
                 "sent_delta": sent,
             })
@@ -147,7 +159,7 @@ class Filter:
                 tracker.record_sent(IMAGE_DOWNLOADER_PREFIX, sent)
 
         # Re-trigger any EOF whose coordinator call did not complete before crash.
-        for eof_key in self._state.pending(EOF_PENDING_STAGE):
+        for eof_key in self._state.pending(_EOF_PENDING_STAGE):
             try:
                 _, req_id_str, _ = eof_key.split(":")
                 req_id = int(req_id_str)
@@ -161,7 +173,7 @@ class Filter:
             self._pending_eof[req_id] = eof_key
             already_finished = self.coordinator.on_eof(req_id=req_id, expected_messages=rec.get("expected", 0))
             if already_finished:
-                self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
+                self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
                 self._pending_eof.pop(req_id, None)
 
 
@@ -195,6 +207,7 @@ class Filter:
             ("coordinator", self.coordinator.stop),
             ("downloader publisher", self.publisher_downloader.stop),
             ("gateway publisher", self.publisher_gateway.stop),
+            ("watchdog", self.watchdog.stop)
         )
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
@@ -313,7 +326,7 @@ class Filter:
 
         # Mark this EOF as fully completed and clean up all state for req_id.
         fault_tolerance.crash(at="AFTER_EOF_COMPLETED")
-        self._state.put(eof_key, {"stage": EOF_COMPLETED_STAGE})
+        self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
         fault_tolerance.crash(at="BEFORE_EOF_COMPLETED")
 
         self._pending_eof.pop(req_id, None)
@@ -333,7 +346,7 @@ class Filter:
 
         # Persist payload + mark PENDING in one atomic write before ACK.
         fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
-        self._state.put(msg_key, {"stage": PENDING_STAGE, "payload": messages})
+        self._state.put(msg_key, {"stage": _PENDING_STAGE, "payload": messages})
         fault_tolerance.crash(at="AFTER_SAVE_PENDING")
 
         ack()
@@ -343,7 +356,7 @@ class Filter:
         fault_tolerance.crash(at="AFTER_DATA_FILTER")
 
         self._state.put(msg_key, {
-            "stage": COMPLETED_STAGE,
+            "stage": _COMPLETED_STAGE,
             "recv_delta": recv,
             "sent_delta": sent,
         })
@@ -359,7 +372,7 @@ class Filter:
         eof_key = f"eof:{req_id}:{batch_id}"
 
         stage = self._state.get(eof_key).get("stage")
-        if stage is not None: # It is either on EOF_COMPLETED_STAGE or EOF_PENDING_STAGE
+        if stage is not None: # It is either on _EOF_COMPLETED_STAGE or _EOF_PENDING_STAGE
             logging.warning(f"Duplicate redelivery from broker for req_id={req_id}; acknowledge and discard")
             ack()
             return
@@ -367,7 +380,7 @@ class Filter:
         # Persist EOF intent before ACK so we can re-trigger coordinator after a crash.
         fault_tolerance.crash(at="BEFORE_SAVE_EOF")
         self._state.put(eof_key, {
-            "stage": EOF_PENDING_STAGE,
+            "stage": _EOF_PENDING_STAGE,
             "expected": expected_messages,
             "batch_id": batch_id,
         })
@@ -421,4 +434,4 @@ def main():
     return 0
 
 if __name__ == "__main__":
-    SystemExit(main())
+    raise SystemExit(main())

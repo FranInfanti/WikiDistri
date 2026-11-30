@@ -12,8 +12,14 @@ To run the client use:
 docker compose up --build client_0
 ```
 
+> [!TIP]
+> To restore a previous execution, configure the following environment in the [docker-compose.yml](docker-compose.yml)
+> ```
+> RUN_ID=id_of_the_client
+> ```
+
 To run the whole system, including the clients, use:
 
 ```bash
-docker compose up --build
+docker compose --profile client up --build
 ```

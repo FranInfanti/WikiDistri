@@ -4,6 +4,45 @@ El cliente descarga los Parquet necesarios desde Kaggle y los lee por lotes con 
 un CSV intermedio. Un thread lee, normaliza y envía artículos, otro recibe y guarda
 resultados sobre la misma conexión TCP.
 
+## Retomar después de una caída del cliente
+
+Cada ejecución tiene un ID único: el sufijo de `run_<id>`. El cliente lo envía
+en un único `HELLO` al abrir cada conexión, antes de los datos. `CLIENT_ID`
+identifica la carpeta del cliente; `RUN_ID` identifica el trabajo concreto.
+
+Si el cliente se cae, levantalo manualmente con el `RUN_ID` informado en el log
+y los mismos parámetros y archivos de entrada. Por ejemplo, si el arranque
+original usó `FILES_PER_LANGUAGE=1`:
+
+```sh
+docker compose run --rm --no-deps \
+  -e RUN_ID=ID_DE_LA_EJECUCION -e FILES_PER_LANGUAGE=1 client_0
+```
+
+El gateway informa cuántos artículos ya aceptó y si recibió el EOF de subida.
+El cliente vuelve a leer la entrada, omite los artículos aceptados y continúa.
+Los resultados se reproducen desde el principio para reconstruir los archivos
+`.partial`, evitando depender de escrituras que pudieron interrumpirse. Al
+completar los archivos, el cliente envía un ACK final y el gateway libera la sesión.
+
+`session.json` conserva el ID, la configuración y el estado de finalización en
+la carpeta de salida. Una ejecución completada no permite reutilizar su ID.
+Sin `RUN_ID`, se inicia un trabajo nuevo. Conservá el mismo `CLIENT_ID` y volumen
+de salida al retomar; fuera de Compose, `CLIENT_ID` vale `client` por defecto.
+
+Este mecanismo cubre la caída del cliente mientras el gateway sigue activo.
+El gateway conserva progreso y resultados en memoria hasta el ACK final; una
+sesión abandonada ocupa memoria hasta reiniciar el gateway. No cubre reinicios
+del gateway, cambios en los archivos de entrada ni publicaciones parciales por
+fallas del broker. No hay heartbeat ni reconexión automática.
+
+## Prueba manual de reconexión con respuesta conocida
+
+Ver [la guía paso a paso](../../../docs/PRUEBA_MANUAL_RECONEXION.md).
+Usa el cliente habitual y un único Parquet de seis artículos guardado en
+`examples/reconnection/articles.parquet`. Incluye los cinco resultados esperados,
+la caída durante la subida y la caída después de subir todo sin leer respuestas.
+
 ## Ejecutar un flujo completo
 
 Ejecutá los comandos desde la raíz del repositorio, con Docker Desktop iniciado.
@@ -22,25 +61,13 @@ protocolo para que todos usen el mismo formato.
 
 ### 2. Levantar todas las etapas de procesamiento
 
-La configuración actual tiene tres filtros, cuatro lectores, cuatro sumadores,
-un descargador de imágenes y un join de top. Levantá todas sus réplicas antes de
-ejecutar el cliente:
-
-Si estás en macOS y el puerto 5000 está ocupado, o Docker informa un conflicto de
-puertos al iniciar RabbitMQ, aplicá los comandos de la sección 5 y volvé a
-ejecutar este paso.
+Levantá todas las réplicas configuradas antes de ejecutar el cliente:
 
 ```sh
-docker compose -f docker-compose.yml up -d --wait \
-  rabbitmq gateway \
-  filter_0 filter_1 filter_2 \
-  image_downloader_0 \
-  word_reader_0 word_reader_1 word_reader_2 word_reader_3 \
-  sum_0 sum_1 sum_2 sum_3 \
-  join_top_0
+docker compose -f docker-compose.yml up -d --wait
 ```
 
-No se inicia todavía `client_0` ni hace falta ejecutar `download` o
+El perfil `client` evita iniciar `client_0`. No hace falta ejecutar `download` o
 `dataset-downloader`. El propio cliente obtiene los Parquet si los necesita.
 
 Es importante levantar las tres réplicas de filtro. Si solo se ejecuta
@@ -52,11 +79,7 @@ Comprobá el estado y los logs antes de enviar datos:
 
 ```sh
 docker compose -f docker-compose.yml ps -a
-docker compose -f docker-compose.yml logs --tail=60 \
-  gateway filter_0 filter_1 filter_2 \
-  image_downloader_0 \
-  word_reader_0 word_reader_1 word_reader_2 word_reader_3 \
-  sum_0 sum_1 sum_2 sum_3 join_top_0
+docker compose -f docker-compose.yml logs --tail=60
 ```
 
 RabbitMQ debe estar `healthy` y los demás servicios deben estar `Up`. Si alguno
@@ -111,10 +134,10 @@ Dentro de la carpeta de esa ejecución vas a encontrar:
 | Archivo | Resultado |
 | --- | --- |
 | `query_1.csv` | URL y fecha de artículos en inglés modificados hasta 2020 inclusive. |
-| `query_2.csv` | Nombre, URL y ruta local de imagen para artículos anteriores a 2020 con sección de biografía. La ruta queda vacía si no se obtuvo una imagen. |
+| `query_2.csv` | Nombre, URL y ruta local de imagen para artículos hasta 2020 inclusive con sección de biografía. La ruta queda vacía si no se obtuvo una imagen. |
 | `query_3.csv` | Palabras presentes en artículos de ambos idiomas, después del filtrado de stopwords. |
 | `query_4.csv` | Top de palabras por cantidad de artículos en los que aparecen, sumando ambos idiomas. |
-| `query_5.csv` | Vacío en la configuración actual. |
+| `query_5.csv` | URL y cantidad de palabras de artículos de 2021 en adelante que superan la media de los artículos anteriores a 2021. |
 | `images/` | Imágenes guardadas cuando la consulta 2 devuelve contenido descargado. |
 
 La ejecución finalizó correctamente cuando el cliente sale con código `0` y los
@@ -122,9 +145,7 @@ archivos `query_1.csv` a `query_5.csv` ya no tienen la extensión `.partial`.
 Un archivo vacío no indica necesariamente una falla: puede no haber artículos
 que cumplan el filtro en los Parquet seleccionados.
 
-El gateway está configurado con `JOBS=4`: espera las consultas 1 a 4. La consulta
-5 no tiene un consumidor de resultados implementado en este pipeline. Cambiar
-solamente `JOBS` a 5 dejaría al cliente esperando un EOF que no se produce.
+El gateway está configurado con `JOBS=5`: espera las consultas 1 a 5.
 
 Los Parquet se procesan alternando idiomas, así que con `WIKI_LANGUAGES=en,fr`
 se leen ambos idiomas cuando hay archivos disponibles para ambos. `query_3.csv`
@@ -143,45 +164,32 @@ docker compose -f docker-compose.yml logs -f --tail=100
 Revisá servicios detenidos, errores de conexión, excepciones y cantidades de
 réplicas que no coincidan con los servicios levantados. El gateway debe registrar
 `Upload completed` al recibir todos los artículos y `All jobs finished` cuando
-terminan las cuatro consultas. Los `.partial` conservan lo recibido si la
+terminan las cinco consultas. Los `.partial` conservan lo recibido si la
 ejecución falla.
 
-#### macOS: puerto 5000 ocupado
+#### macOS: puertos publicados
 
-Si aparece `Ports are not available` o `bind: address already in use` para el
-puerto 5000, ejecutá desde la raíz del repositorio:
+Compose publica el gateway en `localhost:5001`, RabbitMQ en `localhost:5673`
+y la administración de RabbitMQ en `http://localhost:15673`. Estos valores
+evitan usar el puerto 5000 de Control Center de macOS y los puertos habituales
+de otro RabbitMQ. Los servicios dentro de Docker siguen conectándose a
+`gateway:5000` y `rabbitmq:5672`.
 
-```sh
-sed -i '' 's/5000:5000/5001:5000/g' docker-compose.yml
-```
-
-Este comando usa la sintaxis de `sed` de macOS. Cambia el puerto publicado en tu
-Mac a 5001; los clientes dentro de Docker siguen conectándose a `gateway:5000`.
-Después volvé a ejecutar el comando del paso 2 para levantar las etapas.
-
-#### RabbitMQ: puertos ocupados u otro error de inicio
-
-Si Docker informa `Ports are not available` o `bind: address already in use`
-para los puertos 5672 o 15672 de RabbitMQ, en macOS ejecutá:
+Si alguno de esos puertos también está ocupado, elegí otros al levantar:
 
 ```sh
-sed -i '' -e 's/5672:5672/5673:5672/g' -e 's/15672:15672/15673:15672/g' docker-compose.yml
+RABBITMQ_PORT=5674 RABBITMQ_MANAGEMENT_PORT=15674 GATEWAY_PORT=5002 \
+  docker compose up -d --wait
 ```
 
-En Linux, usá el mismo comando quitando `''` después de `-i`. Los servicios
-dentro de Docker siguen usando `rabbitmq:5672`. La interfaz de administración
-pasa a estar disponible en `http://localhost:15673`. Después repetí el paso 2.
+También podés definir estas variables en un archivo `.env`. El generador de
+Compose conserva los mismos valores predeterminados y las variables.
 
-Si RabbitMQ aparece como `unhealthy` o `Exited` y el error no es de puertos,
-consultá el motivo antes de continuar:
+Si RabbitMQ aparece como `unhealthy` o `Exited`, consultá el motivo:
 
 ```sh
-docker compose -f docker-compose.yml logs --tail=100 rabbitmq
+docker compose logs --tail=100 rabbitmq
 ```
-
-Los cambios de puertos se aplican al `docker-compose.yml` actual. Si lo
-regenerás con `scripts/generate_docker_compose.py`, volvé a aplicar los comandos
-necesarios antes de levantar los servicios.
 
 ### 6. Detener el sistema
 
@@ -208,7 +216,10 @@ Variables del cliente:
 | `BATCH_SIZE` | Artículos por mensaje TCP, entre `1` y `65535`, `50` por defecto. También se respeta el límite de bytes del protocolo. |
 | `BATCH_BYTES` | Límite de bytes del batch de artículos completos, 8 MiB por defecto. También respeta los límites de TCP y RabbitMQ. Un artículo que lo excede produce un error. |
 | `DOWNLOAD_DIR` | Directorio de descarga, `input` por defecto y `/app/input` en Docker. |
-| `CLIENT_ID` | Identificador para separar salidas. Compose asigna `client_0`, `client_1`, etc. Sin valor se genera uno único. |
+| `CLIENT_ID` | Identificador para separar salidas. Compose asigna `client_0`, `client_1`, etc. Sin valor usa `client`. |
+| `SEND_BATCH_DELAY_SECONDS` | Demora de diagnóstico después de enviar cada lote. `0` por defecto. |
+| `RECEIVE_RESULTS_DELAY_SECONDS` | Demora de diagnóstico antes de leer resultados, después del HELLO/ACK. `0` por defecto. |
+| `RUN_ID` | ID del trabajo a retomar. Sin valor inicia una ejecución con un ID nuevo. |
 | `OUTPUT_DIR` | Raíz de resultados, `/app/output` en Compose. |
 
 Opcionalmente, para reutilizar un Parquet local específico de `input/` sin descargar:
@@ -224,7 +235,7 @@ Generá la configuración con la cantidad de clientes y levantá todos los servi
 ```sh
 python3 -m pip install PyYAML
 python3 scripts/generate_docker_compose.py --clients 2
-docker compose up --build
+docker compose --profile client up --build
 ```
 
 El generador necesita PyYAML instalado en el Python local.
@@ -242,7 +253,7 @@ output/
 ```
 
 Cada ejecución mantiene su carpeta independiente, como se describe en el flujo
-completo. La configuración actual espera cuatro consultas.
+completo. La configuración actual espera cinco consultas.
 
 ## Protocolo de subida
 

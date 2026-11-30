@@ -5,6 +5,8 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 
+DOCKER_SOCKET = "/var/run/docker.sock:/var/run/docker.sock"
+
 def positive_int(value: str) -> int:
     try:
         number = int(value)
@@ -52,6 +54,7 @@ def build_compose(
                 "context": ".",
                 "dockerfile": "./src/services/client/Dockerfile",
             },
+            "image": "dataset-downloader",
             "profiles": ["data-setup"],
             "container_name": "dataset-downloader",
             "entrypoint": ["python", "scripts/download_dataset.py"],
@@ -69,6 +72,7 @@ def build_compose(
                 "context": ".",
                 "dockerfile": "./src/notebook/Dockerfile",
             },
+            "image": "notebook",
             "profiles": ["notebook"],
             "container_name": "notebook",
             "environment": {
@@ -87,6 +91,7 @@ def build_compose(
                 "context": "./src/services/rabbitmq",
                 "dockerfile": "Dockerfile",
             },
+            "image": "rabbitmq",
             "container_name": "rabbitmq",
             "environment": {
                 "RABBITMQ_LOG_LEVELS": "error",
@@ -105,6 +110,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/gateway/Dockerfile",
             },
+            "image": "gateway",
             "container_name": "gateway",
             "stop_grace_period": "30s",
             "environment": {
@@ -135,6 +141,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/filter/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
@@ -143,14 +150,16 @@ def build_compose(
                 "ID": str(id),
                 "BATCH_SIZE": "1000",
                 "MOM_HOST": "rabbitmq",
-                "GATEWAY_PREFIX": "gateway",
                 "FILTER_INSTANCES": str(filters),
                 "FILTER_PREFIX": "filter",
-                "FILTER_QUEUE_PREFIX": "filter_queue",
+                "FILTER_PREFIX_QUEUE": "filter_queue",
+                "GATEWAY_PREFIX": "gateway",
                 "IMAGE_DOWNLOADER_INSTANCES": str(image_downloaders),
                 "IMAGE_DOWNLOADER_PREFIX": "image_downloader_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5000",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -164,19 +173,23 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/downloader/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
                 "PYTHONUNBUFFERED": "1",
                 "LOG_LEVEL": log_level,
                 "ID": str(id),
+                "BATCH_SIZE": "1000",
                 "MOM_HOST": "rabbitmq",
-                "GATEWAY_PREFIX": "gateway",
                 "IMAGE_DOWNLOADER_INSTANCES": str(image_downloaders),
                 "IMAGE_DOWNLOADER_PREFIX": "image_downloader",
                 "IMAGE_DOWNLOADER_QUEUE_PREFIX": "image_downloader_queue",
+                "GATEWAY_PREFIX": "gateway",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5010",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -191,6 +204,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/reader/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
@@ -202,13 +216,15 @@ def build_compose(
                 "WORD_READER_PREFIX": "word_reader",
                 "WORD_READER_QUEUE": "word_reader_queue",
                 "SUM_COUNT_INSTANCES": str(sum_counts),
-                "SUM_COUNT_QUEUE": "sum_count_queue",
+                "SUM_COUNT_PREFIX_QUEUE": "sum_count_queue",
                 "SUM_AMOUNT_INSTANCES": str(sum_amounts),
-                "SUM_AMOUNT_QUEUE": "sum_amount_queue",
+                "SUM_AMOUNT_PREFIX_QUEUE": "sum_amount_queue",
                 "JOIN_AVERAGE_INSTANCES": str(join_averages),
-                "JOIN_AVERAGE_QUEUE": "join_average_queue",
+                "JOIN_AVERAGE_PREFIX_QUEUE": "join_average_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5020",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -223,24 +239,27 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/sum_count/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
                 "PYTHONUNBUFFERED": "1",
                 "LOG_LEVEL": log_level,
                 "ID": str(id),
-                "COORDINATOR_ID": "0",
                 "TOP_SIZE": "20",
                 "CHUNK_SIZE": "1000",
+                "COORDINATOR_ID": "0",
                 "MOM_HOST": "rabbitmq",
-                "GATEWAY_PREFIX": "gateway",
                 "SUM_COUNT_INSTANCES": str(sum_counts),
                 "SUM_COUNT_PREFIX": "sum_count",
-                "SUM_COUNT_QUEUE": "sum_count_queue",
+                "SUM_COUNT_PREFIX_QUEUE": "sum_count_queue",
+                "GATEWAY_PREFIX": "gateway",
                 "JOIN_TOP_INSTANCES": str(join_tops),
-                "JOIN_TOP_QUEUE": "join_top_queue",
+                "JOIN_TOP_PREFIX_QUEUE": "join_top_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5030",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -255,6 +274,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/join_top/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
@@ -263,11 +283,15 @@ def build_compose(
                 "ID": str(id),
                 "TOP_SIZE": "20",
                 "MOM_HOST": "rabbitmq",
-                "GATEWAY_PREFIX": "gateway",
-                "JOIN_TOP_QUEUE": "join_top_queue",
+                "JOIN_TOP_INSTANCES": str(join_tops),
+                "JOIN_TOP_PREFIX": "join_top",
+                "JOIN_TOP_PREFIX_QUEUE": "join_top_queue",
                 "SUM_COUNT_INSTANCES": str(sum_counts),
+                "GATEWAY_PREFIX": "gateway",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5040",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -282,6 +306,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/sum_amount/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
@@ -291,11 +316,13 @@ def build_compose(
                 "MOM_HOST": "rabbitmq",
                 "SUM_AMOUNT_INSTANCES": str(sum_amounts),
                 "SUM_AMOUNT_PREFIX": "sum_amount",
-                "SUM_AMOUNT_QUEUE": "sum_amount_queue",
+                "SUM_AMOUNT_PREFIX_QUEUE": "sum_amount_queue",
                 "AVERAGE_INSTANCES": str(averages),
                 "AVERAGE_QUEUE_PREFIX": "average_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5050",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -310,6 +337,7 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/average/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
@@ -317,12 +345,16 @@ def build_compose(
                 "LOG_LEVEL": log_level,
                 "ID": str(id),
                 "MOM_HOST": "rabbitmq",
+                "AVERAGE_INSTANCES": str(averages),
+                "AVERAGE_PREFIX": "average",
                 "AVERAGE_QUEUE_PREFIX": "average_queue",
                 "SUM_AMOUNT_INSTANCES": str(sum_amounts),
                 "JOIN_AVERAGE_INSTANCES": str(join_averages),
-                "JOIN_AVERAGE_QUEUE": "join_average_queue",
+                "JOIN_AVERAGE_PREFIX_QUEUE": "join_average_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5060",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -337,21 +369,24 @@ def build_compose(
                 "context": "./src/",
                 "dockerfile": "services/join_average/Dockerfile",
             },
+            "image": service_name,
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
                 "PYTHONUNBUFFERED": "1",
                 "LOG_LEVEL": log_level,
                 "ID": str(id),
-                "COORDINATOR_ID": "0",
                 "CHUNK_SIZE": "1000",
+                "COORDINATOR_ID": "0",
                 "MOM_HOST": "rabbitmq",
                 "GATEWAY_PREFIX": "gateway",
                 "JOIN_AVERAGE_INSTANCES": str(join_averages),
                 "JOIN_AVERAGE_PREFIX": "join_average",
-                "JOIN_AVERAGE_QUEUE": "join_average_queue",
+                "JOIN_AVERAGE_PREFIX_QUEUE": "join_average_queue",
                 "CRASH_NAME": service_name,
-                "CRASH_CONTROL_DIR": "/crash_control"
+                "CRASH_CONTROL_DIR": "/crash_control",
+                "WATCHDOG_BASE_PORT": "5070",
+                "WATCHDOG_HOST": service_name
             },
             "depends_on": {
                 "rabbitmq": {"condition": "service_healthy"},
@@ -365,12 +400,13 @@ def build_compose(
                 "context": ".",
                 "dockerfile": "src/services/client/Dockerfile",
             },
+            "image": service_name,
             "profiles": ["client"],
             "container_name": service_name,
             "stop_grace_period": "30s",
             "environment": {
                 "PYTHONUNBUFFERED": "1",
-                "CLIENT_ID": f"client_{id}",
+                "CLIENT_ID": service_name,
                 "INPUT_DIR": "/app/input/data",
                 "OUTPUT_DIR": "/app/output",
                 "FILES_PER_LANGUAGE": "1",
@@ -389,6 +425,10 @@ def build_compose(
                 "gateway": {"condition": "service_started"},
             },
         }
+
+    for service in services.values():
+        if "WATCHDOG_HOST" in service.get("environment", {}):
+            service.setdefault("volumes", []).append(DOCKER_SOCKET)
 
     compose = {
         "services": services,
@@ -413,7 +453,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--averages", type=positive_int, default=3, metavar="N")
     parser.add_argument("--join-averages", type=positive_int, default=10, metavar="N")
     parser.add_argument("--clients", type=positive_int, default=1, metavar="N")
-    parser.add_argument("--jobs", type=positive_int, default=5, metavar="N")
     parser.add_argument(
         "--debug",
         type=bool,
@@ -447,4 +486,4 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 if __name__ == "__main__":
-    SystemExit(main())
+    raise SystemExit(main())
