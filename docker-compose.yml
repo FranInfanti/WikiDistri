@@ -965,7 +965,7 @@ services:
       CLIENT_ID: client_0
       INPUT_DIR: /app/input/data
       OUTPUT_DIR: /app/output
-      FILES_PER_LANGUAGE: '2'
+      FILES_PER_LANGUAGE: '1'
       WIKI_LANGUAGES: en,fr
       MAX_ROWS: '0'
       SERVER_HOST: gateway
