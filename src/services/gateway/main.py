@@ -81,7 +81,6 @@ class Gateway:
 
         self.filter_queue_names = [f"{FILTER_QUEUE}_{i}" for i in range(FILTER_INSTANCES)]
         self.word_reader_queue_names = [f"{WORD_READER_QUEUE}_{i}" for i in range(WORD_READER_INSTANCES)]
-
         self.publisher = rabbitmq.RabbitPublisher(
             host=MOM_HOST,
             queues=[*self.filter_queue_names, *self.word_reader_queue_names],
@@ -234,43 +233,21 @@ class Gateway:
         ):
             self._publish_records(queue=queue, req_id=req_id, seq_num=seq_num[queue], records=records)
 
-    def _upload(self, req_id: int, client_req: client.Client, client_socket: socket.socket):
-        logging.info("Started upload for req_id=%s", req_id)
-        thread_key = f"{self._HANDLE_CLIENT_REQUEST_PREFIX}-{req_id}"
-        try:
-            # Reconnection closes the previous socket. Wait until its uploader
-            # finishes publishing a batch before reporting accepted progress.
-            with client_req.upload_lock:
-                if not client_req.start_session(client_socket):
-                    return
-                self._receive_upload(req_id, client_req, client_socket)
-        except Exception:
-            if client_req.client_socket is client_socket:
-                if self.is_running:
-                    logging.exception(f"Failed to upload data for req_id={req_id}")
-                self._close_socket(client_socket)
-        finally:
-            with self.active_threads_lock:
-                if self.active_threads.get(thread_key) is threading.current_thread():
-                    del self.active_threads[thread_key]
-
-    def _receive_upload(self, req_id, client_req, client_socket):
+    def _upload(self, req_id: int, client_req: client.Client, session_socket: socket.socket):
         while self.is_running:
-            if client_req.client_socket is not client_socket:
-                return
             opcode, batches, payload = (
-                message_protocol.external.recv_message(client_socket)
+                message_protocol.external.recv_message(session_socket)
             )
             if opcode == message_protocol.OPCODE_ACK:
-                if batches != 0 or payload or not all(client_req.jobs.values()):
-                    raise ValueError("Invalid completion ACK")
                 with self.clients_requests_lock:
-                    self.clients_requests.pop(req_id, None)
-                client_req.close()
+                    if (
+                        self.clients_requests.get(req_id) is client_req
+                        and client_req.client_socket is session_socket
+                    ):
+                        self.clients_requests.pop(req_id, None)
+                        client_req.close()
                 return
-            if opcode == message_protocol.OPCODE_EOF:
-                if batches != 0 or payload:
-                    raise ValueError("Invalid upload EOF")
+            elif opcode == message_protocol.OPCODE_EOF:
                 if client_req.eof_sent:
                     logging.warning(
                         f"Duplicate OPCODE_EOF received for req_id={req_id}; ignoring"
@@ -282,14 +259,34 @@ class Gateway:
                 self._publish_eof(req_id, client_req.seq_num, client_req.articles_sent)
                 client_req.record_eof_sent()
             elif opcode == message_protocol.OPCODE_DATA:
-                if client_req.eof_sent:
-                    raise ValueError("DATA received after upload EOF")
                 self._publish_data(req_id, client_req.seq_num, batches, payload)
                 client_req.record_articles_sent(batches)
             else:
                 logging.warning(
                     f"Received unexpected opcode={opcode} while uploading req_id={req_id}",
                 )
+
+    def _handle_session(self, req_id: int, client_req: client.Client):
+        session_socket = client_req.client_socket
+        thread_key = f"{self._HANDLE_CLIENT_REQUEST_PREFIX}-{req_id}"
+        try:
+            with client_req.upload_lock:
+                logging.info("Restoring session for req_id=%s", req_id)
+                if not client_req.restore_session(session_socket):
+                    return
+
+                logging.info("Started upload for req_id=%s", req_id)
+                self._upload(req_id, client_req, session_socket)
+        except Exception:
+            if client_req.client_socket is session_socket:
+                if self.is_running:
+                    logging.exception(f"Failed to upload data for req_id={req_id}")
+                
+                self._close_socket(session_socket)
+        finally:
+            with self.active_threads_lock:
+                if self.active_threads.get(thread_key) is threading.current_thread():
+                    del self.active_threads[thread_key]
 
     def _download(self, job_id, message, ack, nack):
         req_id = None
@@ -379,7 +376,7 @@ class Gateway:
                 ),
                 None,
             )
-            if existing is not None:
+            if existing:
                 req_id, client_req = existing
                 client_req.reconnect(client_socket)
                 logging.info(f"Reconnected client_id={client_id!r}; reusing req_id={req_id}")
@@ -395,8 +392,8 @@ class Gateway:
                 logging.info(f"Accepted client connection; assigned req_id={req_id}, client_id={client_id!r}")
 
         thread = threading.Thread(
-            target=self._upload,
-            args=(req_id, client_req, client_socket),
+            target=self._handle_session,
+            args=(req_id, client_req),
             name=f"{self._HANDLE_CLIENT_REQUEST_PREFIX}-{req_id}"
         )
 

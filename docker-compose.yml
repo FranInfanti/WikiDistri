@@ -963,9 +963,10 @@ services:
     environment:
       PYTHONUNBUFFERED: '1'
       CLIENT_ID: client_0
+      RUN_ID: '69f71afa3c494015ba21c7485d3fc8a2'
       INPUT_DIR: /app/input/data
       OUTPUT_DIR: /app/output
-      FILES_PER_LANGUAGE: '1'
+      FILES_PER_LANGUAGE: '2'
       WIKI_LANGUAGES: en,fr
       MAX_ROWS: '0'
       SERVER_HOST: gateway
