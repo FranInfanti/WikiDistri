@@ -234,33 +234,16 @@ class Gateway:
         ):
             self._publish_records(queue=queue, req_id=req_id, seq_num=seq_num[queue], records=records)
 
-    def _upload(self, req_id: int, client_req: client.Client):
+    def _upload(self, req_id: int, client_req: client.Client, client_socket: socket.socket):
         logging.info("Started upload for req_id=%s", req_id)
-        client_socket = client_req.client_socket
         thread_key = f"{self._HANDLE_CLIENT_REQUEST_PREFIX}-{req_id}"
         try:
-            while self.is_running:
-                opcode, batches, payload = (
-                    message_protocol.external.recv_message(client_socket)
-                )
-                if opcode == message_protocol.OPCODE_EOF:
-                    if client_req.record_eof_sent():
-                        logging.warning(
-                            f"Duplicate OPCODE_EOF received for req_id={req_id}; ignoring"
-                        )
-                        return
-                    logging.info(
-                        f"Upload completed for req_id={req_id}; articles_sent={client_req.articles_sent}"
-                    )
-                    self._publish_eof(req_id, client_req.seq_num, client_req.articles_sent)
+            # Reconnection closes the previous socket. Wait until its uploader
+            # finishes publishing a batch before reporting accepted progress.
+            with client_req.upload_lock:
+                if not client_req.start_session(client_socket):
                     return
-                elif opcode == message_protocol.OPCODE_DATA:
-                    self._publish_data(req_id, client_req.seq_num, batches, payload)
-                    client_req.record_articles_sent(batches)
-                else:
-                    logging.warning(
-                        f"Received unexpected opcode={opcode} while uploading req_id={req_id}",
-                    )
+                self._receive_upload(req_id, client_req, client_socket)
         except Exception:
             if client_req.client_socket is client_socket:
                 if self.is_running:
@@ -270,6 +253,43 @@ class Gateway:
             with self.active_threads_lock:
                 if self.active_threads.get(thread_key) is threading.current_thread():
                     del self.active_threads[thread_key]
+
+    def _receive_upload(self, req_id, client_req, client_socket):
+        while self.is_running:
+            if client_req.client_socket is not client_socket:
+                return
+            opcode, batches, payload = (
+                message_protocol.external.recv_message(client_socket)
+            )
+            if opcode == message_protocol.OPCODE_ACK:
+                if batches != 0 or payload or not all(client_req.jobs.values()):
+                    raise ValueError("Invalid completion ACK")
+                with self.clients_requests_lock:
+                    self.clients_requests.pop(req_id, None)
+                client_req.close()
+                return
+            if opcode == message_protocol.OPCODE_EOF:
+                if batches != 0 or payload:
+                    raise ValueError("Invalid upload EOF")
+                if client_req.eof_sent:
+                    logging.warning(
+                        f"Duplicate OPCODE_EOF received for req_id={req_id}; ignoring"
+                    )
+                    continue
+                logging.info(
+                    f"Upload completed for req_id={req_id}; articles_sent={client_req.articles_sent}"
+                )
+                self._publish_eof(req_id, client_req.seq_num, client_req.articles_sent)
+                client_req.record_eof_sent()
+            elif opcode == message_protocol.OPCODE_DATA:
+                if client_req.eof_sent:
+                    raise ValueError("DATA received after upload EOF")
+                self._publish_data(req_id, client_req.seq_num, batches, payload)
+                client_req.record_articles_sent(batches)
+            else:
+                logging.warning(
+                    f"Received unexpected opcode={opcode} while uploading req_id={req_id}",
+                )
 
     def _download(self, job_id, message, ack, nack):
         req_id = None
@@ -289,7 +309,7 @@ class Gateway:
                 ack() # client no longer exists, but we still ack the message
                 return
 
-            if client_req.record_message(message_id):
+            if client_req.record_message((job_id, message_id)):
                 logging.warning(
                     f"Discarding duplicate message_id={message_id} for req_id={req_id} from job_id={job_id}"
                 )
@@ -317,10 +337,6 @@ class Gateway:
                         batches=0,
                         message=b""
                     )
-                    client_req.close()
-
-                    with self.clients_requests_lock:
-                        self.clients_requests.pop(req_id, None)
             else:
                 logging.warning(
                     f"Received unexpected opcode={opcode} for req_id={req_id} from job_id={job_id}",
@@ -380,7 +396,7 @@ class Gateway:
 
         thread = threading.Thread(
             target=self._upload,
-            args=(req_id, client_req),
+            args=(req_id, client_req, client_socket),
             name=f"{self._HANDLE_CLIENT_REQUEST_PREFIX}-{req_id}"
         )
 

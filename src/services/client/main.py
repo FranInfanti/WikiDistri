@@ -9,12 +9,14 @@ import hashlib
 import logging
 import threading
 import mimetypes
+import json
 
 from pathlib import Path
 from contextlib import closing
 from common import message_protocol
 from urllib.parse import unquote, urlsplit
 from services.client.dataset import read_records
+from common.storage.atomic_store import AtomicStore
 
 SERVER_PORT = int(os.environ["SERVER_PORT"])
 SERVER_HOST = os.environ["SERVER_HOST"]
@@ -23,7 +25,7 @@ BATCH_SIZE = int(os.environ.get("BATCH_SIZE", 50))
 MAX_ROWS = int(os.environ.get("MAX_ROWS", 0))
 INPUT_PARQUET = os.environ.get("INPUT_PARQUET", None)
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "output"))
-CLIENT_ID = os.environ.get("CLIENT_ID") or f"client_{uuid.uuid4().hex}"
+CLIENT_ID = os.environ.get("CLIENT_ID", "client")
 
 if not re.fullmatch(r"[A-Za-z0-9_-]+", CLIENT_ID):
     raise ValueError(
@@ -108,6 +110,11 @@ class Client:
         self.sent_all = False
         self.received_eof = False
         self.terminated = False
+        self.articles_accepted = 0
+        self.send_delay = float(os.environ.get("SEND_BATCH_DELAY_SECONDS", "0"))
+        self.receive_delay = float(os.environ.get("RECEIVE_RESULTS_DELAY_SECONDS", "0"))
+        if not (0 <= self.send_delay < float("inf") and 0 <= self.receive_delay < float("inf")):
+            raise ValueError("Diagnostic delays must be finite and non-negative")
         self.previous_sigterm = signal.signal(signal.SIGTERM, self.handle_sigterm)
 
     def handle_sigterm(self, _signum, _frame):
@@ -116,10 +123,23 @@ class Client:
         self.stop.set()
         self.disconnect()
 
-    def connect(self):
+    def connect(self, run_id):
         """Abre la conexión TCP que comparten ambos threads."""
         self.server_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server_socket.connect((SERVER_HOST, SERVER_PORT))
+        message_protocol.external.send_message(
+            self.server_socket, run_id, message_protocol.OPCODE_HELLO, batches=0
+        )
+        opcode, batches, payload = message_protocol.external.recv_message(self.server_socket)
+        if opcode != message_protocol.OPCODE_ACK or batches != 0:
+            raise ValueError("Expected session ACK from Gateway")
+        progress = json.loads(payload)
+        self.articles_accepted = progress["articles_sent"]
+        self.sent_all = progress["eof_sent"]
+        logging.info(
+            "Session ACK: articles_sent=%s eof_sent=%s",
+            self.articles_accepted, self.sent_all,
+        )
 
     def fail(self, exc):
         """Informa el error y desbloquea al otro thread cerrando el socket."""
@@ -134,10 +154,21 @@ class Client:
         """Envía artículos completos una sola vez y cierra la subida con un EOF."""
 
         try:
+            if self.sent_all:
+                return
+            remaining = self.articles_accepted
             with closing(read_batches(input_file, batch_size, self.stop, max_rows)) as batches:
                 for batch in batches:
                     if self.stop.is_set():
                         return
+
+                    if remaining:
+                        skipped = min(remaining, len(batch))
+                        remaining -= skipped
+                        batch = batch[skipped:]
+                        logging.info("Skipping %s articles already accepted by Gateway", skipped)
+                        if not batch:
+                            continue
 
                     message_protocol.external.send_message(
                         client_socket=self.server_socket,
@@ -145,7 +176,14 @@ class Client:
                         opcode=message_protocol.OPCODE_DATA,
                         batches=len(batch),
                     )
+                    logging.info("Sent batch: %s articles", len(batch))
+                    if self.send_delay:
+                        logging.info("Diagnostic pause after batch: %s seconds", self.send_delay)
+                        if self.stop.wait(self.send_delay):
+                            return
 
+            if remaining:
+                raise ValueError("Input has fewer articles than the Gateway already accepted")
             if not self.stop.is_set():
                 message_protocol.external.send_message(
                     client_socket=self.server_socket, 
@@ -164,6 +202,10 @@ class Client:
         files = {}
 
         try:
+            if self.receive_delay:
+                logging.info("Diagnostic pause before reading results: %s seconds", self.receive_delay)
+                if self.stop.wait(self.receive_delay):
+                    return
             output_dir = Path(output_dir)
             output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -246,10 +288,23 @@ class Client:
         threads = []
 
         try:
-            output_dir = Path(output_dir) / CLIENT_ID / f"run_{uuid.uuid4().hex}"
-            output_dir.mkdir(parents=True, exist_ok=False)
+            run_id = os.environ.get("RUN_ID") or uuid.uuid4().hex
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+                raise ValueError("Invalid RUN_ID")
+            output_dir = Path(output_dir) / CLIENT_ID / f"run_{run_id}"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            session = AtomicStore(str(output_dir / "session.json"))
+            config = {"input_file": input_file, "batch_size": batch_size, "max_rows": max_rows,
+                      "input_dir": os.environ.get("INPUT_DIR"),
+                      "languages": os.environ.get("WIKI_LANGUAGES"),
+                      "files_per_language": os.environ.get("FILES_PER_LANGUAGE")}
+            previous = session.get("session")
+            if previous and (previous["config"] != config or previous.get("completed")):
+                raise ValueError("RUN_ID has different input settings or is already completed")
+            session.put("session", {"run_id": run_id, "config": config, "completed": False})
             logging.info("Client %s output: %s", CLIENT_ID, output_dir)
-            self.connect()
+            logging.info("To resume manually, restart with RUN_ID=%s and the same input", run_id)
+            self.connect(run_id)
             threads = [
                 threading.Thread(
                     target=self.send_batches, args=(input_file, batch_size, max_rows)
@@ -270,6 +325,13 @@ class Client:
                     path = Path(output_dir) / f"query_{job_id}.csv.partial"
                     path.rename(path.with_suffix(""))
 
+                session.update("session", completed=True)
+                try:
+                    message_protocol.external.send_message(
+                        self.server_socket, b"", message_protocol.OPCODE_ACK, batches=0
+                    )
+                except OSError:
+                    logging.warning("Output completed, but Gateway cleanup ACK could not be sent")
                 return 0
 
             return 1
