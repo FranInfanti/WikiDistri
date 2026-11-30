@@ -136,7 +136,7 @@ class Client:
         progress = json.loads(payload)
         self.articles_accepted = progress["articles_sent"]
         self.sent_all = progress["eof_sent"]
-        logging.info(
+        logging.debug(
             "Session ACK: articles_sent=%s eof_sent=%s",
             self.articles_accepted, self.sent_all,
         )
@@ -166,7 +166,7 @@ class Client:
                         skipped = min(remaining, len(batch))
                         remaining -= skipped
                         batch = batch[skipped:]
-                        logging.info("Skipping %s articles already accepted by Gateway", skipped)
+                        logging.debug("Skipping %s articles already accepted by Gateway", skipped)
                         if not batch:
                             continue
 
@@ -176,9 +176,9 @@ class Client:
                         opcode=message_protocol.OPCODE_DATA,
                         batches=len(batch),
                     )
-                    logging.info("Sent batch: %s articles", len(batch))
+                    logging.debug("Sent batch: %s articles", len(batch))
                     if self.send_delay:
-                        logging.info("Diagnostic pause after batch: %s seconds", self.send_delay)
+                        logging.debug("Diagnostic pause after batch: %s seconds", self.send_delay)
                         if self.stop.wait(self.send_delay):
                             return
 
@@ -203,7 +203,7 @@ class Client:
 
         try:
             if self.receive_delay:
-                logging.info("Diagnostic pause before reading results: %s seconds", self.receive_delay)
+                logging.debug("Diagnostic pause before reading results: %s seconds", self.receive_delay)
                 if self.stop.wait(self.receive_delay):
                     return
             output_dir = Path(output_dir)
