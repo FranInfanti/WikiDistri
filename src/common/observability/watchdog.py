@@ -1,10 +1,9 @@
 import time
+import docker
 import random
 import socket
 import logging
 import threading
-
-import docker  # pip install docker
 
 from enum import Enum, auto
 from collections.abc import Callable
@@ -14,7 +13,6 @@ from common import message_protocol
 
 LEADER_PHASE = "LEADER_PHASE"
 ELECTION_PHASE = "ELECTION_TIMEOUT"
-CANDIDATE_PHASE = "CANDIDATE_PHASE"
 
 class State(Enum):
     CANDIDATE = auto()
@@ -25,8 +23,10 @@ class Watchdog:
     _CANDIDATE_TIMEOUT = 6.0
     _ELECTION_TIMEOUT = 20.0
     _HEARTBEAT_INTERVAL = 3.0
-    _FAILURE_TIMEOUT = 3 * _HEARTBEAT_INTERVAL  # 3 heartbeats sin respuesta
-    _RESTART_COOLDOWN = 30.0                    # tiempo para que la réplica arranque
+    _FAILURE_TIMEOUT = 3 * _HEARTBEAT_INTERVAL  # 3 heartbeats without an anwser
+    _RESTART_COOLDOWN = 30.0 # Time for the replica to start up
+    _STARTUP_GRACE = 60.0 # After starting this node, no one is restarted.
+    _HUNG_TIMEOUT = 60.0 # Minimum quiet period for restarting a container that is listed as "running"
     
     def __init__(self, host: str, port: int, instances: list):
         self.host = host
@@ -50,11 +50,10 @@ class Watchdog:
         self._is_running = False
         self._threads = []
 
-        # Protects the watchdog state
         self._state_lock = threading.RLock()
 
         self._pool = ThreadPoolExecutor(
-            max_workers=max(1, len(self._peers)),
+            max_workers=max(2, 2 * len(self._peers)),
             thread_name_prefix="Watchdog-Send",
         )
 
@@ -66,6 +65,7 @@ class Watchdog:
         self._last_seen = {}
         self._last_restart = {}
         self._restarting = set()
+        self._started_at = time.monotonic()
 
         self._timers = {}
         self._timers_lock = threading.Lock()
@@ -104,6 +104,14 @@ class Watchdog:
             return True
         finally:
             sock.settimeout(1.0)
+
+    @staticmethod
+    def _log_send_error(fut):
+        if fut.cancelled():
+            return
+        exc = fut.exception()
+        if exc is not None:
+            logging.error("Unexpected error sending to a peer", exc_info=exc)
 
 
     def _schedule(self, kind: str, timeout: float, fn: Callable):
@@ -212,7 +220,8 @@ class Watchdog:
     def _broadcast(self, opcode: int, message: bytes, batches: int):
         for peer_id in self._peers:
             try:
-                self._pool.submit(self._send_to_peer, peer_id, opcode, message, batches)
+                fut = self._pool.submit(self._send_to_peer, peer_id, opcode, message, batches)
+                fut.add_done_callback(self._log_send_error)
             except RuntimeError:
                 return
 
@@ -273,7 +282,7 @@ class Watchdog:
                 self._state = State.FOLLOWER
 
                 self._schedule(
-                    kind=f"{CANDIDATE_PHASE}_{self._current_term}", # it's either greater or equal
+                    kind=ELECTION_PHASE,
                     timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                     fn=self._send_vote_request
                 )
@@ -304,6 +313,9 @@ class Watchdog:
 
     def _send_vote_request(self):
         with self._state_lock:
+            if self._state == State.LEADER:
+                return
+
             self._current_term += 1
             self._state = State.CANDIDATE
             self._voted_for = self._id
@@ -317,10 +329,11 @@ class Watchdog:
                 ]
             )
 
-            logging.debug(f"Waiting up to {self._ELECTION_TIMEOUT} to finish the election")
+            election_timeout = self._ELECTION_TIMEOUT + self._election_alarm()
+            logging.debug(f"Waiting up to {election_timeout} to finish the election")
             self._schedule(
                 kind=ELECTION_PHASE, 
-                timeout=self._ELECTION_TIMEOUT, 
+                timeout=election_timeout, 
                 fn=self._send_vote_request
             )
 
@@ -355,21 +368,18 @@ class Watchdog:
                     )
                     self._cancel(kind=LEADER_PHASE)
                     self._cancel(kind=ELECTION_PHASE)
-                    self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
 
                     self._voted_for = None
                     self._current_term = term
                     self._state = State.FOLLOWER
 
                 if self._voted_for is None:
-                    self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
-
                     self._voted_for = id
                     logging.debug("Granting VOTE_REQUEST to peer_%s for term: %s", id, self._current_term)
                     reply_term = self._current_term
 
                     self._schedule(
-                        kind=f"{CANDIDATE_PHASE}_{self._current_term}", # it's either greater or equal
+                        kind=ELECTION_PHASE,
                         timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                         fn=self._send_vote_request
                     )
@@ -410,7 +420,7 @@ class Watchdog:
                 self._state = State.FOLLOWER
                 
                 self._schedule(
-                    kind=f"{CANDIDATE_PHASE}_{term}",
+                    kind=ELECTION_PHASE,
                     timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                     fn=self._send_vote_request
                 )
@@ -438,7 +448,10 @@ class Watchdog:
                 fn=self._send_heartbeat_request
             )
             
-            self._check_replicas()
+            try:
+                self._check_replicas()
+            except Exception:
+                logging.exception("Replica check failed")
 
         self._broadcast(
             opcode=message_protocol.OPCODE_HEARTBEAT_REQUEST,
@@ -448,7 +461,6 @@ class Watchdog:
 
     def _recv_heartbeat_request(self, batches: int, payload: bytes):
         term, id = self._decode_term_and_id(batches, payload)
-
         reply_term = None
 
         with self._state_lock:
@@ -458,7 +470,6 @@ class Watchdog:
                     self._current_term,
                     term
                 )
-                self._cancel(kind=f"{CANDIDATE_PHASE}_{term}")
                 reply_term = self._current_term
             else:
                 if term > self._current_term:
@@ -468,14 +479,13 @@ class Watchdog:
                         term
                     )
                     self._cancel(kind=ELECTION_PHASE)
-                    self._cancel(kind=f"{CANDIDATE_PHASE}_{self._current_term}")
 
                     self._voted_for = None
                     self._current_term = term
 
                 self._state = State.FOLLOWER
                 self._schedule(
-                    kind=f"{CANDIDATE_PHASE}_{term}",
+                    kind=ELECTION_PHASE,
                     timeout=self._CANDIDATE_TIMEOUT + self._election_alarm(),
                     fn=self._send_vote_request
                 )
@@ -488,32 +498,36 @@ class Watchdog:
 
     def _check_replicas(self):
         now = time.monotonic()
+
+        if now - self._started_at < self._STARTUP_GRACE:
+            return
+
         for peer_id in self._peers:
-            silent_for = now - self._last_seen.get(peer_id, now)
+            silent_for = now - self._last_seen[peer_id]
             if silent_for < self._FAILURE_TIMEOUT:
                 continue
-            
+
             if peer_id in self._restarting:
                 continue
-            
+
             last = self._last_restart.get(peer_id, float("-inf"))
             if now - last < self._RESTART_COOLDOWN:
                 continue
 
             logging.warning(
-                "peer_%s has been silent for %.1fs; restarting it", peer_id, silent_for
+                "peer_%s has been silent for %.1fs; checking its container", peer_id, silent_for
             )
             self._restarting.add(peer_id)
             self._last_restart[peer_id] = now
 
             threading.Thread(
                 target=self._restart_replica,
-                args=(peer_id, self._current_term),
+                args=(peer_id, self._current_term, silent_for),
                 name=f"Restart-{peer_id}",
                 daemon=True,
             ).start()
 
-    def _restart_replica(self, peer_id: int, term: int):
+    def _restart_replica(self, peer_id: int, term: int, silent_for: float):
         host, _ = self._peers[peer_id]
         try:
             with self._state_lock:
@@ -526,10 +540,19 @@ class Watchdog:
 
             container = docker.from_env().containers.get(host)
             if container.status == "running":
+                if silent_for < self._HUNG_TIMEOUT:
+                    logging.info(
+                        "%s is running but silent for %.0fs; waiting up to %.0fs before restarting it",
+                        host, silent_for, self._HUNG_TIMEOUT,
+                    )
+                    return
                 container.restart(timeout=2)
             else:
                 container.start()
             logging.info("Replica %s restarted by leader peer_%s", host, self._id)
+
+            with self._state_lock:
+                self._last_seen[peer_id] = time.monotonic()
         except Exception:
             logging.exception("Could not restart replica %s", host)
         finally:
@@ -601,11 +624,11 @@ class Watchdog:
 
         election_alarm = self._election_alarm()
         logging.debug(
-            f"Schedule a {CANDIDATE_PHASE}_{self._current_term} in {self._CANDIDATE_TIMEOUT + election_alarm}"
+            f"Schedule an {ELECTION_PHASE} in {self._CANDIDATE_TIMEOUT + election_alarm}"
         )
 
         self._schedule(
-            kind=f"{CANDIDATE_PHASE}_{self._current_term}",
+            kind=ELECTION_PHASE,
             timeout=self._CANDIDATE_TIMEOUT + election_alarm,
             fn=self._send_vote_request,
         )
