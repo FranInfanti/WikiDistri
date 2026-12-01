@@ -31,7 +31,7 @@ JOIN_AVERAGE_PREFIX_QUEUE = os.environ.get("JOIN_AVERAGE_PREFIX_QUEUE", "join_av
 #   "agg:{req_id}"              → running aggregate of a request
 #       AGGREGATING : {"stage": AGGREGATING, "recv": [sum_id, ...], "words": N, "articles": N}
 #       FINISHED    : {"stage": FINISHED}
-AVERAGE_STATE_PATH = os.environ.get("AVERAGE_STATE_PATH", f"tmp/state.json")
+AVERAGE_STATE_PATH = os.environ.get("AVERAGE_STATE_PATH", f"tmp/state.log")
 
 _PENDING_STAGE = "PENDING"
 _COMPLETED_STAGE = "COMPLETED"
@@ -45,7 +45,7 @@ class Average:
         signal.signal(signal.SIGTERM, self._sigterm_handler)
 
         self._is_running = True
-        self._state = storage.AtomicStore(AVERAGE_STATE_PATH)
+        self._state = storage.AppendOnlyStore(AVERAGE_STATE_PATH)
 
         self._requests: dict[int, tuple[set[int], list[int]]] = {}
         self._requests_lock = threading.Lock()
@@ -134,6 +134,11 @@ class Average:
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
+
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the Average state store")
 
         try:
             self.input_queue.close()

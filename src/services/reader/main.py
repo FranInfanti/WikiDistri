@@ -30,7 +30,7 @@ SUM_AMOUNT_PREFIX_QUEUE = os.environ.get("SUM_AMOUNT_PREFIX_QUEUE", "sum_amount_
 JOIN_AVERAGE_INSTANCES = int(os.environ.get("JOIN_AVERAGE_INSTANCES", 1))
 JOIN_AVERAGE_PREFIX_QUEUE = os.environ.get("JOIN_AVERAGE_PREFIX_QUEUE", "join_average_queue")
 
-READER_STATE_PATH = os.environ.get("READER_STATE_PATH", f"tmp/{WORD_READER_PREFIX}/{ID}/state.json")
+READER_STATE_PATH = os.environ.get("READER_STATE_PATH", f"tmp/{WORD_READER_PREFIX}/{ID}/state.log")
 
 _CUTOFF_YEAR = 2021
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -91,7 +91,7 @@ class WordReader:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        self._state = storage.AtomicStore(READER_STATE_PATH)
+        self._state = storage.AppendOnlyStore(READER_STATE_PATH)
         self._pending_eof: dict[int, str] = {}
 
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
@@ -247,6 +247,11 @@ class WordReader:
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
+
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the JoinTop state store")
 
         try:
             self.input_queue.close()
