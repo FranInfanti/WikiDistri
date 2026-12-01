@@ -58,7 +58,7 @@ class SumCount:
 
         self._words_lock = threading.RLock()
         self.words: dict[int, dict[str, list[int]]] = {} # {req_id: {word: [en_count, fr_count]}}
-        self._words_state = storage.AtomicStore(SUM_COUNT_WORDS_PATH)
+        self._words_state = storage.AppendOnlyStore(SUM_COUNT_WORDS_PATH)
 
         self._seq: dict[int, int] = {} # The last seq persisted per request
         self._since: dict[int, int] = {} # messages applied since the last snapshot
@@ -67,7 +67,7 @@ class SumCount:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        self._state = storage.AtomicStore(SUM_COUNT_STATE_PATH)
+        self._state = storage.AppendOnlyStore(SUM_COUNT_STATE_PATH)
         self._pending_eof: dict[int, str] = {}
 
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
@@ -324,10 +324,10 @@ class SumCount:
         # Resets the _since counter
         self._since[req_id] = 0
 
-    def _accumulate(self, req_id: int, _, entries: list[list], seq: int):
+    def _accumulate(self, req_id, _, entries, seq):
+        snap = None
         with self._words_lock:
             request_words = self.words.setdefault(req_id, {})
-
             for word, en_count, fr_count in entries:
                 counts = request_words.setdefault(word, [0, 0])
                 counts[0] += en_count
@@ -335,12 +335,21 @@ class SumCount:
 
             self._since[req_id] = self._since.get(req_id, 0) + 1
             if self._since[req_id] >= SNAPSHOT_EVERY:
-                # Every SNAPSHOT_EVERY persist the words
-                self._snapshot(req_id, seq)
+                # solo la copia y el bookkeeping bajo lock
+                words_copy = {w: c[:] for w, c in request_words.items()}
+                entries_j = self._journal.get(req_id, [])
+                self._journal[req_id] = [(s, k) for s, k in entries_j if s > seq]
+                self._since[req_id] = 0
+                snap = (words_copy, [k for s, k in entries_j if s <= seq])
+
+        if snap:
+            fault_tolerance.crash(at="BEFORE_SNAPSHOT")
+            self._words_state.put(f"words:{req_id}", {"stage": _WORDS_STAGE, "words": snap[0], "seq": seq})
+            fault_tolerance.crash(at="AFTER_SNAPSHOT")
+            self._state.put_many({k: {"stage": _COMPLETED_STAGE} for k in snap[1]})
 
         with self._trackers_lock:
             self._get_tracker(req_id).record_recv(1)
-
 
     def _handle_data(self, ack: Callable, *args):
         message_id, req_id, _, entries = args
