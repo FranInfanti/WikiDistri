@@ -1,8 +1,9 @@
 """
 Crashea procesos en puntos concretos del código (fault_tolerance.crash) por grupo:
-- EOF (timeout=None): arma 1 contenedor del grupo y lo reserva como eof_proc.
-- DATA (con timeout): arma entre los restantes (n-1) del grupo, sin pisar el eof_proc
-  y respetando el mínimo de contenedores vivos.
+- Puntos DATA (con timeout): espera hasta --timeout; si no llega al punto, lo tira
+  igual (docker kill) y desarma.
+- Puntos EOF (timeout=None): arma a los contenedores vivos del grupo (respetando
+  min-alive); apenas UNO del grupo llega y crashea, desarma al resto del grupo.
 
 Por defecto NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
 Con --restart levanta el contenedor caído (docker start) a los --restart-min..--restart-max segundos.
@@ -105,6 +106,15 @@ def is_running(name: str) -> bool:
     )
     return out.returncode == 0 and out.stdout.strip() == "true"
 
+def force_kill_container(name: str) -> bool:
+    if not is_running(name):
+        return True
+    out = subprocess.run(["docker", "kill", name], capture_output=True, text=True)
+    if out.returncode != 0:
+        log(f"no se pudo matar {name}: {out.stderr.strip()}")
+        return False
+    return True
+
 def _exec(name: str, script: str, *args: str) -> bool:
     try:
         out = subprocess.run(
@@ -148,15 +158,24 @@ def wait_until_stopped(
     timeout: float | None,
     stop_event: threading.Event,
     should_abort,
-) -> bool:
+    group_done_event: threading.Event | None = None,
+) -> tuple[bool, str]:
+    """
+    Devuelve (stopped, reason):
+      - (True, "crashed") si el contenedor dejó de correr antes de abortar/vencer.
+      - (False, "timeout") si venció el timeout.
+      - (False, "aborted") si se cortó por stop_event, reached_limit o group_done_event.
+    """
     deadline = None if timeout is None else time.monotonic() + timeout
     while not stop_event.is_set() and not should_abort():
+        if group_done_event is not None and group_done_event.is_set():
+            return False, "aborted"
         if not is_running(name):
-            return True
+            return True, "crashed"
         if deadline is not None and time.monotonic() >= deadline:
-            return False
+            return False, "timeout"
         stop_event.wait(0.5)
-    return False
+    return False, "aborted"
 
 def start_container(name: str) -> bool:
     out = subprocess.run(["docker", "start", name], capture_output=True, text=True)
@@ -205,8 +224,6 @@ class Restarter:
             self._run(name)
 
 class ChaosCoordinator:
-    """Gestiona 1 EOF por grupo y disparos DATA entre los restantes (n-1) del grupo."""
-
     def __init__(
         self,
         via: str,
@@ -221,11 +238,11 @@ class ChaosCoordinator:
         self.restarter = restarter
         self.stop_event = stop_event
         self.lock = threading.Lock()
-        self.eof_by_group: dict[str, str] = {}
-        self.data_by_proc: set[str] = set()
+        self.armed_procs: set[str] = set()
+        self.eof_groups: dict[str, threading.Event] = {}
         self.threads: list[threading.Thread] = []
         self.crashed = Counter()
-        self.missed = Counter()
+        self.forced_kills = Counter()
         self.cancelled = Counter()
         self.total = 0
 
@@ -233,88 +250,129 @@ class ChaosCoordinator:
         with self.lock:
             return bool(self.max_crashes and self.total >= self.max_crashes)
 
-    def get_eof_proc(self, grp: str) -> str | None:
+    def has_eof_in_group(self, grp: str) -> bool:
         with self.lock:
-            return self.eof_by_group.get(grp)
+            return grp in self.eof_groups
+
+    def get_or_create_eof_event(self, grp: str) -> threading.Event:
+        with self.lock:
+            ev = self.eof_groups.get(grp)
+            if ev is None:
+                ev = threading.Event()
+                self.eof_groups[grp] = ev
+            return ev
 
     def busy_procs(self) -> set[str]:
         with self.lock:
-            return set(self.eof_by_group.values()) | set(self.data_by_proc)
+            return set(self.armed_procs)
 
     def try_arm(self, name: str, point: str, is_eof: bool) -> bool:
         grp = group_of(name)
         with self.lock:
-            if name in self.data_by_proc or name in self.eof_by_group.values():
-                return False
-            if is_eof and grp in self.eof_by_group:
-                return False
-            if not arm(self.via, self.control_dir, name, point):
+            if name in self.armed_procs:
                 return False
             if is_eof:
-                self.eof_by_group[grp] = name
-            else:
-                self.data_by_proc.add(name)
+                ev = self.eof_groups.get(grp)
+                if ev is not None and ev.is_set():
+                    return False
+            if not arm(self.via, self.control_dir, name, point):
+                return False
+            self.armed_procs.add(name)
+            if is_eof and grp not in self.eof_groups:
+                self.eof_groups[grp] = threading.Event()
             return True
 
     def release(self, name: str, is_eof: bool) -> None:
         grp = group_of(name)
         with self.lock:
+            self.armed_procs.discard(name)
             if is_eof:
-                if self.eof_by_group.get(grp) == name:
-                    del self.eof_by_group[grp]
-            else:
-                self.data_by_proc.discard(name)
+                still_waiting = any(
+                    t.is_alive()
+                    and getattr(t, "_is_eof", False)
+                    and getattr(t, "_group", None) == grp
+                    for t in self.threads
+                )
+                if not still_waiting:
+                    self.eof_groups.pop(grp, None)
 
-    def spawn_watch(self, name: str, point: str, timeout: float | None, is_eof: bool) -> None:
+    def _record_crash_and_maybe_stop(self, name: str, point: str, label: str) -> bool:
+        should_wake_loop = False
+        with self.lock:
+            if self.max_crashes and self.total >= self.max_crashes:
+                return False
+            self.total += 1
+            crash_num = self.total
+            self.crashed[(name, point)] += 1
+            if self.max_crashes and self.total >= self.max_crashes:
+                should_wake_loop = True
+        log(f"CRASH #{crash_num} [{group_of(name)}]: {name} se detuvo en {point} ({label})")
+        if self.via == "volume":
+            disarm(self.via, self.control_dir, name)
+        if self.restarter:
+            self.restarter.schedule(name)
+        if should_wake_loop:
+            self.stop_event.set()
+        return True
+
+    def spawn_watch(
+        self,
+        name: str,
+        point: str,
+        timeout: float | None,
+        is_eof: bool,
+        group_done_event: threading.Event | None = None,
+    ) -> None:
         t = threading.Thread(
             target=self._watch,
-            args=(name, point, timeout, is_eof),
+            args=(name, point, timeout, is_eof, group_done_event),
             daemon=True,
         )
+        t._is_eof = is_eof
+        t._group = group_of(name)
         with self.lock:
             self.threads.append(t)
         t.start()
 
-    def _watch(self, name: str, point: str, timeout: float | None, is_eof: bool) -> None:
+    def _watch(
+        self,
+        name: str,
+        point: str,
+        timeout: float | None,
+        is_eof: bool,
+        group_done_event: threading.Event | None,
+    ) -> None:
         grp = group_of(name)
         try:
-            stopped = wait_until_stopped(
+            stopped, reason = wait_until_stopped(
                 name,
                 timeout,
                 self.stop_event,
                 self.reached_limit,
+                group_done_event=group_done_event,
             )
             if stopped:
-                should_wake_loop = False
-                with self.lock:
-                    if self.max_crashes and self.total >= self.max_crashes:
-                        return
-                    self.total += 1
-                    crash_num = self.total
-                    self.crashed[(name, point)] += 1
-                    if self.max_crashes and self.total >= self.max_crashes:
-                        should_wake_loop = True
-                log(f"CRASH #{crash_num} [{grp}]: {name} se detuvo en {point}")
-                if self.via == "volume":
-                    disarm(self.via, self.control_dir, name)
-                if self.restarter:
-                    self.restarter.schedule(name)
-                if should_wake_loop:
-                    self.stop_event.set()
+                if is_eof and group_done_event is not None:
+                    group_done_event.set()
+                self._record_crash_and_maybe_stop(name, point, "en punto")
+            elif reason == "timeout" and not is_eof:
+                disarm(self.via, self.control_dir, name)
+                log(f"timeout ({timeout}s) sin llegar a {point} en [{grp}] {name}; tirando igual")
+                if force_kill_container(name):
+                    with self.lock:
+                        self.forced_kills[(name, point)] += 1
+                    self._record_crash_and_maybe_stop(name, point, "forzado por timeout")
             else:
                 disarm(self.via, self.control_dir, name)
-                if self.stop_event.is_set() or self.reached_limit():
-                    with self.lock:
-                        self.cancelled[(name, point)] += 1
-                    log(f"cancelada espera en [{grp}] {name} ({point}); desarmado")
-                else:
-                    with self.lock:
-                        self.missed[(name, point)] += 1
-                    log(f"no se alcanzó {point} en [{grp}] {name} ({timeout}s); desarmado")
+                with self.lock:
+                    self.cancelled[(name, point)] += 1
+                log(f"cancelado/desarmado en [{grp}] {name} ({point})")
         finally:
             self.release(name, is_eof)
 
     def disarm_all_active(self) -> None:
+        for ev in list(self.eof_groups.values()):
+            ev.set()
         for proc in self.busy_procs():
             disarm(self.via, self.control_dir, proc)
 
@@ -323,6 +381,7 @@ class ChaosCoordinator:
             threads = list(self.threads)
         for t in threads:
             t.join(timeout=timeout)
+
 
 def main() -> int:
     ap = argparse.ArgumentParser(
@@ -421,40 +480,42 @@ def main() -> int:
             armed_this_round = False
 
             if want_eof and eof_points:
-                eligible_eof: list[tuple[str, list[str]]] = []
+                eligible_groups: list[tuple[str, list[str]]] = []
                 for grp, members in alive_by_group.items():
-                    if len(members) < max(1, args.min_alive):
+                    if len(members) <= args.min_alive:
                         continue
-                    if coord.get_eof_proc(grp) is not None:
+                    if coord.has_eof_in_group(grp):
                         continue
                     free_members = [m for m in members if m not in busy]
                     if free_members:
-                        eligible_eof.append((grp, free_members))
+                        eligible_groups.append((grp, free_members))
 
-                if eligible_eof:
-                    grp, free_members = rng.choice(eligible_eof)
-                    name = rng.choice(free_members) if args.mode == "random" else free_members[0]
-                    if coord.try_arm(name, point, is_eof=True):
-                        log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
-                        coord.spawn_watch(name, point, None, is_eof=True)
-                        armed_this_round = True
+                if eligible_groups:
+                    grp, free_members = rng.choice(eligible_groups)
+                    group_ev = coord.get_or_create_eof_event(grp)
+                    # Dejamos al menos min_alive vivos sin armar si es posible.
+                    max_to_arm = max(1, len(alive_by_group[grp]) - args.min_alive)
+                    targets = free_members[:max_to_arm] if args.mode != "random" else rng.sample(
+                        free_members, min(len(free_members), max_to_arm)
+                    )
+                    armed_count = 0
+                    for name in targets:
+                        if coord.try_arm(name, point, is_eof=True):
+                            armed_count += 1
+                            log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
+                            coord.spawn_watch(name, point, None, is_eof=True, group_done_event=group_ev)
+                    armed_this_round = armed_count > 0
                 elif data_points:
-                    # Si no hay grupo libre para EOF, caemos en DATA para no desperdiciar la ronda.
                     point = rng.choice(data_points)
                     timeout = get_point_timeout(point, args.data_timeout)
                     want_eof = False
 
             if not want_eof and data_points:
-                # Elegimos DATA entre los n-1 del grupo (excluyendo el que tenga EOF armado).
                 eligible_data: list[tuple[str, list[str]]] = []
                 for grp, members in alive_by_group.items():
                     if len(members) <= args.min_alive:
                         continue
-                    eof_proc = coord.get_eof_proc(grp)
-                    pool = [
-                        m for m in members
-                        if m != eof_proc and m not in busy
-                    ]
+                    pool = [m for m in members if m not in busy]
                     if pool:
                         eligible_data.append((grp, pool))
 
@@ -498,8 +559,8 @@ def main() -> int:
             restarter.flush()
 
         log(
-            f"resumen: {coord.total} crashes, "
-            f"{sum(coord.missed.values())} no alcanzados, "
+            f"resumen: {coord.total} crashes "
+            f"({sum(coord.forced_kills.values())} forzados por timeout), "
             f"{sum(coord.cancelled.values())} cancelados"
         )
         for (n, pt), c in sorted(coord.crashed.items()):
@@ -509,12 +570,11 @@ def main() -> int:
                 f"  reinicios: {sum(restarter.restarted.values())} ok, "
                 f"{sum(restarter.failed.values())} fallidos"
             )
-        for (n, pt), c in sorted(coord.missed.items()):
-            log(f"  no hit    {n:<16} {pt:<22} x{c}")
         for (n, pt), c in sorted(coord.cancelled.items()):
             log(f"  cancelado {n:<16} {pt:<22} x{c}")
 
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())
