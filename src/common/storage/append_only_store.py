@@ -141,6 +141,20 @@ class AppendOnlyStore:
         except FileNotFoundError:
             return
 
+        if b"\n" not in raw:
+            try:
+                legacy = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                legacy = None
+
+            if isinstance(legacy, dict) and not any(op in legacy for op in ("k", "d", "dp")):
+                if all(isinstance(record, dict) for record in legacy.values()):
+                    self._migrate_legacy_atomic(legacy)
+                    raw = b"".join(
+                        (json.dumps({"k": str(key), "v": record}, separators=(",", ":")) + "\n").encode()
+                        for key, record in legacy.items()
+                    )
+
         pos = 0
         while True:
             nl = raw.find(b"\n", pos)
@@ -166,6 +180,16 @@ class AppendOnlyStore:
                 f.flush()
                 os.fsync(f.fileno())
         self._log_bytes = pos
+
+    def _migrate_legacy_atomic(self, legacy: dict):
+        directory = os.path.dirname(self.path) or "."
+        fd, tmp = tempfile.mkstemp(dir=directory)
+        with os.fdopen(fd, "wb") as f:
+            for key, record in legacy.items():
+                f.write((json.dumps({"k": str(key), "v": record}, separators=(",", ":")) + "\n").encode())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.path)
 
     def _maybe_compact(self):
         if self._log_bytes > max(
@@ -193,3 +217,7 @@ class AppendOnlyStore:
 
         self._f = open(self.path, "ab")
         self._log_bytes = os.path.getsize(self.path)
+
+    def keys(self) -> list[str]:
+        with self._lock:
+            return list(self._data.keys())
