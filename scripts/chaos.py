@@ -5,8 +5,7 @@ Crashea procesos en puntos concretos del código (fault_tolerance.crash) por gru
 - Puntos EOF (timeout=None): arma a los contenedores vivos del grupo (respetando
   min-alive); apenas UNO del grupo llega y crashea, desarma al resto del grupo.
 
-Por defecto NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
-Con --restart levanta el contenedor caído (docker start) a los --restart-min..--restart-max segundos.
+NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
 """
 
 import argparse
@@ -184,58 +183,17 @@ def start_container(name: str) -> bool:
         return False
     return True
 
-class Restarter:
-    """Levanta contenedores caídos tras un delay al azar, sin frenar las rondas de chaos."""
-
-    def __init__(self, rng: random.Random, lo: float, hi: float):
-        self.rng, self.lo, self.hi = rng, lo, hi
-        self.pending: dict[str, threading.Timer] = {}
-        self.restarted = Counter()
-        self.failed = Counter()
-        self.lock = threading.Lock()
-
-    def schedule(self, name: str) -> None:
-        delay = self.rng.uniform(self.lo, self.hi)
-        timer = threading.Timer(delay, self._run, args=(name,))
-        timer.daemon = True
-        with self.lock:
-            self.pending[name] = timer
-        timer.start()
-        log(f"{name} se levanta en {delay:.0f}s")
-
-    def _run(self, name: str) -> None:
-        with self.lock:
-            self.pending.pop(name, None)
-        if is_running(name):
-            return
-        if start_container(name):
-            self.restarted[name] += 1
-            log(f"RESTART: {name} levantado")
-        else:
-            self.failed[name] += 1
-
-    def flush(self) -> None:
-        with self.lock:
-            names = list(self.pending)
-            for t in self.pending.values():
-                t.cancel()
-            self.pending.clear()
-        for name in names:
-            self._run(name)
-
 class ChaosCoordinator:
     def __init__(
         self,
         via: str,
         control_dir: str,
         max_crashes: int,
-        restarter: Restarter | None,
         stop_event: threading.Event,
     ):
         self.via = via
         self.control_dir = control_dir
         self.max_crashes = max_crashes
-        self.restarter = restarter
         self.stop_event = stop_event
         self.lock = threading.Lock()
         self.armed_procs: set[str] = set()
@@ -309,8 +267,6 @@ class ChaosCoordinator:
         log(f"CRASH #{crash_num} [{group_of(name)}]: {name} se detuvo en {point} ({label})")
         if self.via == "volume":
             disarm(self.via, self.control_dir, name)
-        if self.restarter:
-            self.restarter.schedule(name)
         if should_wake_loop:
             self.stop_event.set()
         return True
@@ -416,16 +372,10 @@ def main() -> int:
         default=1,
         help="mínimo de contenedores vivos que deben quedar en el grupo tras crashear",
     )
-    ap.add_argument("--restart", action="store_true", help="levanta el contenedor caído")
-    ap.add_argument("--restart-min", type=float, default=10)
-    ap.add_argument("--restart-max", type=float, default=30)
     ap.add_argument("--arm-via", choices=("exec", "volume"), default="exec")
     ap.add_argument("--control-dir", default=None)
     ap.add_argument("--seed", type=int, default=None)
     args = ap.parse_args()
-
-    if args.restart_min > args.restart_max:
-        ap.error("--restart-min no puede ser mayor que --restart-max")
 
     processes = resolve_processes(args.processes)
     if not processes:
@@ -449,8 +399,7 @@ def main() -> int:
     rng = random.Random(args.seed)
     rr_procs = itertools.cycle(processes)
     rr_points = itertools.cycle(args.points)
-    restarter = Restarter(rng, args.restart_min, args.restart_max) if args.restart else None
-    coord = ChaosCoordinator(via, args.control_dir, args.max_crashes, restarter, stop_event)
+    coord = ChaosCoordinator(via, args.control_dir, args.max_crashes, stop_event)
 
     log(f"procesos={processes} puntos={args.points} cada {args.interval}s (+0..{args.jitter}s)")
     try:
@@ -555,8 +504,6 @@ def main() -> int:
         for p in processes:
             disarm(via, args.control_dir, p)
         coord.join_all(timeout=3.0)
-        if restarter:
-            restarter.flush()
 
         log(
             f"resumen: {coord.total} crashes "
@@ -565,11 +512,7 @@ def main() -> int:
         )
         for (n, pt), c in sorted(coord.crashed.items()):
             log(f"  crash     {n:<16} {pt:<22} x{c}")
-        if restarter:
-            log(
-                f"  reinicios: {sum(restarter.restarted.values())} ok, "
-                f"{sum(restarter.failed.values())} fallidos"
-            )
+
         for (n, pt), c in sorted(coord.cancelled.items()):
             log(f"  cancelado {n:<16} {pt:<22} x{c}")
 
