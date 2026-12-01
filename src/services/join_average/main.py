@@ -346,6 +346,21 @@ class JoinAverage:
             ack()
             return
 
+        with self._lock:
+            average_known = req_id in self._averages
+
+        if isinstance(payload, list) and not average_known:
+            fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
+            self._state.put(msg_key, {"stage": _BUFFERED_STAGE, "payload": payload, "recv_delta": 1})
+            fault_tolerance.crash(at="AFTER_SAVE_PENDING")
+
+            ack()
+            fault_tolerance.crash(at="AFTER_DATA_ACK")
+
+            self._get_tracker(req_id).record_recv(1)
+            fault_tolerance.crash(at="AFTER_DATA_COMPLETED")
+            return
+
         fault_tolerance.crash(at="BEFORE_SAVE_PENDING")
         self._state.put(msg_key, {"stage": _PENDING_STAGE, "payload": payload})
         fault_tolerance.crash(at="AFTER_SAVE_PENDING")
