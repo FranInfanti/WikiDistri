@@ -386,6 +386,7 @@ class ImageDownloader:
         )
 
         self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
+        self._cache.sweep()
         self._pending_eof.pop(req_id, None)
 
         with self._trackers_lock:
@@ -417,7 +418,7 @@ class ImageDownloader:
             "recv_delta": recv,
         })
         fault_tolerance.crash(at="AFTER_DATA_COMPLETED")
-        self._cache.delete_batch(messages)
+        # self._cache.delete_batch(messages)
 
         with self._trackers_lock:
             tracker = self._get_tracker(req_id)
