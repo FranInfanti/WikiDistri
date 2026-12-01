@@ -42,7 +42,7 @@ _EOF_SOURCES = 2
 #       EOF_AGGREGATING : {"stage": ..., "recv": [eof_id, ...], "expected": N}
 #       EOF_READY       : EOFs from both sides received; coordinator.on_eof must be (re)triggered
 #       EOF_DONE        : final EOF already sent to the gateway
-JOIN_AVERAGE_STATE_PATH = os.environ.get("JOIN_AVERAGE_STATE_PATH", "tmp/state.json")
+JOIN_AVERAGE_STATE_PATH = os.environ.get("JOIN_AVERAGE_STATE_PATH", "tmp/state.log")
 
 # The articles waiting for the average do NOT live in the store above (every write there would rewrite
 # all of them). They go to a buffer of segment files, "{req_id}_{n}.json", of at most BUFFER_SEGMENT_SIZE
@@ -70,7 +70,7 @@ class JoinAverage:
 
         self.is_running = True
 
-        self._state = storage.AtomicStore(JOIN_AVERAGE_STATE_PATH)
+        self._state = storage.AppendOnlyStore(JOIN_AVERAGE_STATE_PATH)
         self._lock = threading.RLock()
         self._averages: dict[int, float] = {}
         self._buffer = ArticleBuffer(JOIN_AVERAGE_BUFFER_DIR, BUFFER_SEGMENT_SIZE)
@@ -195,6 +195,11 @@ class JoinAverage:
         except Exception:
             logging.warning("An error occurred while trying to close the input queue")
 
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("An error occurred while trying to close the state store")
+            
         if timed_out:
             logging.critical("Shutdown timed out with active components: %s", ", ".join(timed_out))
         else:
