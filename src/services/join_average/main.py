@@ -53,6 +53,11 @@ _EOF_AGGREGATING_STAGE = "EOF_AGGREGATING"
 _EOF_READY_STAGE = "EOF_READY"
 _EOF_DONE_STAGE = "EOF_DONE"
 
+JOIN_AVERAGE_STATE_DIR = os.environ.get(
+    "JOIN_AVERAGE_STATE_DIR",
+    f"tmp/{JOIN_AVERAGE_PREFIX}/{ID}/requests",
+)
+
 class JoinAverage:
     _TIMEOUT = 5.0
     _GATEWAY_QUEUE = f"{GATEWAY_PREFIX}_5"
@@ -62,7 +67,7 @@ class JoinAverage:
 
         self.is_running = True
 
-        self._state = storage.AppendOnlyStore(JOIN_AVERAGE_STATE_PATH)
+        self._state = storage.PerRequestAppendOnlyStore(JOIN_AVERAGE_STATE_PATH, JOIN_AVERAGE_STATE_DIR)
         self._lock = threading.RLock()
         self._averages: dict[int, float] = {}
         self._trackers: dict[int, entity.MessageTracker] = {}
