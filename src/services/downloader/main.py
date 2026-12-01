@@ -39,7 +39,7 @@ GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 #   "eof:{req_id}:{batch_id}"  -> EOF messages
 #       EOF_PENDING   : {"stage": EOF_PENDING,   "expected": N, "batch_id": ...}
 #       EOF_COMPLETED : {"stage": EOF_COMPLETED}
-IMAGE_DOWNLOADER_STATE_PATH = os.environ.get("IMAGE_DOWNLOADER_STATE_PATH", "tmp/state.json")
+IMAGE_DOWNLOADER_STATE_PATH = os.environ.get("IMAGE_DOWNLOADER_STATE_PATH", "tmp/state.log")
 
 _PENDING_STAGE = "PENDING"
 _COMPLETED_STAGE = "COMPLETED"
@@ -131,7 +131,7 @@ class ImageDownloader:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        self._state = storage.AtomicStore(IMAGE_DOWNLOADER_STATE_PATH)
+        self._state = storage.AppendOnlyStore(IMAGE_DOWNLOADER_STATE_PATH)
         self._cache = cache.ImageCache(IMAGE_DOWNLOADER_CACHE_DIR, CACHE_TTL_SECONDS)
         self._pending_eof: dict[int, str] = {}
 
@@ -267,6 +267,11 @@ class ImageDownloader:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
 
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the ImageDownloader state store")
+        
         try:
             self.input_queue.close()
         except Exception:
