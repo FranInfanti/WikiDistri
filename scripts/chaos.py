@@ -1,15 +1,19 @@
 """
-Crashea procesos en puntos concretos del código (fault_tolerance.crash) por grupo:
-- Puntos DATA (con timeout): espera hasta --timeout; si no llega al punto, lo tira
-  igual (docker kill) y desarma.
-- Puntos EOF (timeout=None): arma a los contenedores vivos del grupo (respetando
-  min-alive); apenas UNO del grupo llega y crashea, desarma al resto del grupo.
+Crashea procesos en puntos concretos del código (fault_tolerance.crash) por grupo.
+La configuración (grupos, puntos, timeouts, interval, min_alive) está en chaos.toml.
 
+Dos flujos independientes (uno no bloquea al otro):
+- Puntos DATA (con timeout en [point_timeouts]): un loop para todos los grupos. Arma un
+  punto y espera hasta su timeout; si no llega al punto, lo tira igual (docker kill).
+- Puntos EOF (sin timeout): un loop por grupo. Asigna UN punto al grupo y arma a los
+  contenedores vivos (respetando min_alive); apenas UNO del grupo llega y crashea,
+  desarma al resto del grupo.
+
+Cada vez que cae uno, ese flujo espera `interval` antes de seguir.
 NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
 """
 
 import argparse
-import itertools
 import os
 import random
 import signal
@@ -19,113 +23,60 @@ import threading
 import time
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
+import tomllib
 
-GROUPS: dict[str, list[str]] = {
-    "readers": [f"word_reader_{i}" for i in range(4)],
-    "filters": [f"filter_{i}" for i in range(3)],
-    "downloaders": [f"image_downloader_{i}" for i in range(3)],
-    "sum_count": [f"sum_count_{i}" for i in range(10)],
-    "sum_amount": [f"sum_amount_{i}" for i in range(3)],
-    "join_top": [f"join_top_{i}" for i in range(3)],
-    "average": [f"average_{i}" for i in range(3)],
-    "join_average": [f"join_average_{i}" for i in range(10)],
-}
+DEFAULT_CONFIG = Path(__file__).with_name("chaos.toml")
 
-GROUP_POINTS: dict[str, list[str]] = {
-    "readers": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
-        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
-        "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
-        "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
-        "AFTER_COMMITTING_PHASE",
-    ],
-    "filters": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_FILTER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
-        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
-        "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
-        "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
-        "AFTER_COMMITTING_PHASE",
-    ],
-    "downloaders": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
-        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "AFTER_STARTING_EOF",
-        "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
-        "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
-    ],
-    "sum_count": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_PROCESSED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
-        "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED", "AFTER_EOF_COMPLETED",
-        "AFTER_COMMIT_SENT", "BEFORE_SNAPSHOT", "AFTER_SNAPSHOT",
-        "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
-        "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
-    ],
-    "sum_amount": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
-        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
-        "AFTER_EOF_COMPLETED", "AFTER_COMMIT_SENT", "BEFORE_SEND_PREPARE",
-        "AFTER_SEND_PREPARE", "BEFORE_SEND_OK", "AFTER_SEND_OK",
-        "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
-    ],
-    "join_top": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
-    ],
-    "average": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
-    ],
-    "join_average": [
-        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
-        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
-        "AFTER_AVERAGE_SAVED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
-        "AFTER_EOF_ACK", "AFTER_EOF_ABSORBED", "AFTER_EOF_SENT",
-        "AFTER_BUFFERED_SENT",
-    ],
-}
+INTERVAL: float = 10.0
+MIN_ALIVE: int = 2
+CONTROL_DIR: str = "/crash_control"
+DEFAULT_DATA_TIMEOUT: float = 10.0
+GROUPS: dict[str, list[str]] = {}
+GROUP_POINTS: dict[str, list[str]] = {}
+POINT_TIMEOUTS: dict[str, float | None] = {}
+PROCESS_TO_GROUP: dict[str, str] = {}
+DEFAULT_PROCESSES: list[str] = []
+DEFAULT_POINTS: list[str] = []
 
-PROCESS_TO_GROUP: dict[str, str] = {
-    proc: group
-    for group, members in GROUPS.items()
-    for proc in members
-}
+def load_config(path: Path) -> None:
+    global INTERVAL, MIN_ALIVE, CONTROL_DIR, DEFAULT_DATA_TIMEOUT
+    global GROUPS, GROUP_POINTS, POINT_TIMEOUTS
+    global PROCESS_TO_GROUP, DEFAULT_PROCESSES, DEFAULT_POINTS
 
-DEFAULT_PROCESSES = [name for members in GROUPS.values() for name in members]
+    with open(path, "rb") as f:
+        cfg = tomllib.load(f)
 
-POINT_TIMEOUTS: dict[str, float | None] = {
-    "BEFORE_SAVE_PENDING": 10.0,
-    "AFTER_SAVE_PENDING": 10.0,
-    "AFTER_DATA_ACK": 10.0,
-    "AFTER_DATA_PROCESSED": 10.0,
-    "AFTER_DATA_READER": 10.0,
-    "AFTER_DATA_FILTER": 10.0,
-    "AFTER_DATA_COMPLETED": 15.0,
-    "AFTER_AVERAGE_SAVED": 10.0,
-    "AFTER_BUFFERED_SENT": 10.0,
-    "AFTER_COMMIT_SENT": 10.0,
-    "BEFORE_SNAPSHOT": 10.0,
-    "AFTER_SNAPSHOT": 10.0,
-    "AFTER_STARTING_EOF": None,
-    "BEFORE_SAVE_EOF": None,
-    "AFTER_SAVE_EOF": None,
-    "AFTER_EOF_ACK": None,
-    "BEFORE_EOF_COMPLETED": None,
-    "AFTER_EOF_COMPLETED": None,
-    "AFTER_EOF_SENT": None,
-    "AFTER_EOF_ABSORBED": None,
-    "BEFORE_SEND_PREPARE": None,
-    "AFTER_SEND_PREPARE": None,
-    "BEFORE_SEND_OK": None,
-    "AFTER_SEND_OK": None,
-    "BEFORE_COMMITTING_PHASE": None,
-    "AFTER_COMMITTING_PHASE": None,
-}
+    chaos = cfg.get("chaos", {})
+    INTERVAL = float(chaos.get("interval", 10.0))
+    MIN_ALIVE = int(chaos.get("min_alive", 2))
+    CONTROL_DIR = str(chaos.get("control_dir", "/crash_control"))
+    DEFAULT_DATA_TIMEOUT = float(chaos.get("default_data_timeout", 10.0))
 
-DEFAULT_POINTS = sorted({point for points in GROUP_POINTS.values() for point in points})
+    missing = [k for k in ("groups", "group_points") if not cfg.get(k)]
+    if missing:
+        raise SystemExit(
+            f"{path}: faltan o están vacías las secciones {missing} "
+            f"(secciones encontradas: {list(cfg)})"
+        )
+    GROUPS = {g: list(ms) for g, ms in cfg["groups"].items()}
+    GROUP_POINTS = {g: list(ps) for g, ps in cfg["group_points"].items()}
+
+    timeouts = cfg.get("point_timeouts", {})
+    POINT_TIMEOUTS = {
+        p: (float(timeouts[p]) if p in timeouts else None)
+        for ps in GROUP_POINTS.values()
+        for p in ps
+    }
+
+    PROCESS_TO_GROUP = {
+        proc: group
+        for group, members in GROUPS.items()
+        for proc in members
+    }
+    DEFAULT_PROCESSES = [name for members in GROUPS.values() for name in members]
+    DEFAULT_POINTS = sorted({point for points in GROUP_POINTS.values() for point in points})
+
 
 def points_for_group(group: str, points: list[str]) -> list[str]:
     allowed = GROUP_POINTS.get(group, [])
@@ -151,19 +102,14 @@ def resolve_processes(items: list[str] | None) -> list[str]:
                 resolved.append(target)
     return resolved
 
-def get_point_timeout(point: str, override_data_timeout: float | None) -> float | None:
-    if point in POINT_TIMEOUTS:
-        timeout = POINT_TIMEOUTS[point]
-    elif "EOF" in point:
-        timeout = None
-    else:
-        timeout = 10.0
-    if timeout is not None and override_data_timeout is not None:
-        return override_data_timeout
+def get_point_timeout(point: str) -> float | None:
+    timeout = POINT_TIMEOUTS.get(point)
+    if timeout is not None and timeout <= 0:
+        return DEFAULT_DATA_TIMEOUT
     return timeout
 
-def is_eof_point(point: str, override_data_timeout: float | None) -> bool:
-    return get_point_timeout(point, override_data_timeout) is None
+def is_eof_point(point: str) -> bool:
+    return get_point_timeout(point) is None
 
 def is_running(name: str) -> bool:
     out = subprocess.run(
@@ -308,11 +254,13 @@ class ChaosCoordinator:
 
     def release(self, name: str, is_eof: bool) -> None:
         grp = group_of(name)
+        me = threading.current_thread()
         with self.lock:
             self.armed_procs.discard(name)
             if is_eof:
                 still_waiting = any(
-                    t.is_alive()
+                    t is not me
+                    and t.is_alive()
                     and getattr(t, "_is_eof", False)
                     and getattr(t, "_group", None) == grp
                     for t in self.threads
@@ -344,7 +292,7 @@ class ChaosCoordinator:
         timeout: float | None,
         is_eof: bool,
         group_done_event: threading.Event | None = None,
-    ) -> None:
+    ) -> threading.Thread:
         t = threading.Thread(
             target=self._watch,
             args=(name, point, timeout, is_eof, group_done_event),
@@ -355,6 +303,7 @@ class ChaosCoordinator:
         with self.lock:
             self.threads.append(t)
         t.start()
+        return t
 
     def _watch(
         self,
@@ -408,54 +357,126 @@ class ChaosCoordinator:
             t.join(timeout=timeout)
 
 
+def alive_by_group(processes: list[str]) -> dict[str, list[str]]:
+    result: dict[str, list[str]] = {}
+    for p in processes:
+        if is_running(p):
+            result.setdefault(group_of(p), []).append(p)
+    return result
+
+def data_loop(
+    coord: ChaosCoordinator,
+    processes: list[str],
+    data_points: list[str],
+    rng: random.Random,
+) -> None:
+    """Flujo DATA: todos los grupos, un crash por vez, `interval` después de cada caída."""
+    while not coord.stop_event.is_set() and not coord.reached_limit():
+        if coord.stop_event.wait(INTERVAL):
+            break
+        if coord.reached_limit():
+            break
+
+        busy = coord.busy_procs()
+        compatible_data: list[tuple[str, list[str], list[str]]] = []
+        for grp, members in alive_by_group(processes).items():
+            if len(members) <= MIN_ALIVE:
+                continue
+            pool = [m for m in members if m not in busy]
+            if not pool:
+                continue
+            compatible_points = points_for_group(grp, data_points)
+            if compatible_points:
+                compatible_data.append((grp, pool, compatible_points))
+
+        if not compatible_data:
+            log("DATA: sin candidatos elegibles en esta ronda; salteo")
+            continue
+
+        grp, pool, compatible_points = rng.choice(compatible_data)
+        point = rng.choice(compatible_points)
+        name = rng.choice(pool)
+        timeout = get_point_timeout(point)
+        if coord.try_arm(name, point, is_eof=False):
+            log(f"armado DATA [{grp}] {name} en {point} ({timeout}s)")
+            # bloquea hasta que cae (en el punto o forzado por timeout)
+            coord._watch(name, point, timeout, False, None)
+
+
+def eof_loop(
+    coord: ChaosCoordinator,
+    grp: str,
+    processes: list[str],
+    eof_points: list[str],
+    rng: random.Random,
+) -> None:
+    """Flujo EOF de un grupo: un punto por vez, `interval` después de que cae uno."""
+    group_members = [p for p in processes if group_of(p) == grp]
+    points = points_for_group(grp, eof_points)
+    if not points or not group_members:
+        return
+    while not coord.stop_event.is_set() and not coord.reached_limit():
+        if coord.stop_event.wait(INTERVAL):
+            break
+        if coord.reached_limit():
+            break
+
+        alive = [m for m in group_members if is_running(m)]
+        if len(alive) <= MIN_ALIVE:
+            continue
+        busy = coord.busy_procs()
+        free_members = [m for m in alive if m not in busy]
+        if not free_members:
+            continue
+
+        point = rng.choice(points)
+        group_ev = coord.get_or_create_eof_event(grp)
+        max_to_arm = max(1, len(alive) - MIN_ALIVE)
+        targets = rng.sample(free_members, min(len(free_members), max_to_arm))
+        watchers: list[threading.Thread] = []
+        for name in targets:
+            if coord.try_arm(name, point, is_eof=True):
+                log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
+                watchers.append(
+                    coord.spawn_watch(name, point, None, is_eof=True, group_done_event=group_ev)
+                )
+
+        for t in watchers:
+            t.join()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    ap.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="archivo TOML")
     ap.add_argument(
         "--processes",
         nargs="+",
         default=None,
-        help=f"grupos ({', '.join(GROUPS)}) o nombres exactos de contenedor",
+        help="grupos o nombres exactos de contenedor (default: todos)",
     )
     ap.add_argument(
         "--points",
         nargs="+",
-        default=DEFAULT_POINTS,
-        help="puntos de fault_tolerance.crash",
-    )
-    ap.add_argument(
-        "--data-timeout",
-        type=float,
         default=None,
-        help="si se indica, pisa el timeout por defecto de los puntos DATA",
+        help="puntos de fault_tolerance.crash (default: todos los del TOML)",
     )
-    ap.add_argument("--interval", type=float, default=10, help="segundos entre rondas")
-    ap.add_argument("--jitter", type=float, default=0, help="0..jitter extra por ronda")
-    ap.add_argument("--mode", choices=("random", "round-robin"), default="random")
     ap.add_argument("--max-crashes", type=int, default=0, help="0 = sin límite")
-    ap.add_argument(
-        "--min-alive",
-        type=int,
-        default=2,
-        help="mínimo de contenedores vivos que deben quedar en el grupo tras crashear",
-    )
     ap.add_argument("--arm-via", choices=("exec", "volume"), default="exec")
-    ap.add_argument("--control-dir", default=None)
     ap.add_argument("--seed", type=int, default=None)
     args = ap.parse_args()
+
+    load_config(args.config)
 
     processes = resolve_processes(args.processes)
     if not processes:
         ap.error("no hay procesos configurados")
+    points = args.points if args.points is not None else DEFAULT_POINTS
 
-    eof_points = [pt for pt in args.points if is_eof_point(pt, args.data_timeout)]
-    data_points = [pt for pt in args.points if not is_eof_point(pt, args.data_timeout)]
-
-    via = args.arm_via
-    if args.control_dir is None:
-        args.control_dir = "/crash_control" if via == "exec" else "./crash_control"
+    eof_points = [pt for pt in points if is_eof_point(pt)]
+    data_points = [pt for pt in points if not is_eof_point(pt)]
 
     stop_event = threading.Event()
 
@@ -466,118 +487,34 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
 
     rng = random.Random(args.seed)
-    rr_procs = itertools.cycle(processes)
-    rr_points = itertools.cycle(args.points)
-    coord = ChaosCoordinator(via, args.control_dir, args.max_crashes, stop_event)
+    coord = ChaosCoordinator(args.arm_via, CONTROL_DIR, args.max_crashes, stop_event)
 
-    log(f"procesos={processes} puntos={args.points} cada {args.interval}s (+0..{args.jitter}s)")
+    if not points:
+        ap.error(f"no hay puntos: revisá [group_points] en {args.config.resolve()}")
+    log(f"config={args.config.resolve()}")
+    log(f"procesos={processes} puntos={points} interval={INTERVAL}s min_alive={MIN_ALIVE}")
+
+    loops: list[threading.Thread] = []
+    if data_points:
+        loops.append(threading.Thread(
+            target=data_loop, args=(coord, processes, data_points, rng), daemon=True))
+    if eof_points:
+        for grp in sorted({group_of(p) for p in processes}):
+            loops.append(threading.Thread(
+                target=eof_loop, args=(coord, grp, processes, eof_points, rng), daemon=True))
+    for t in loops:
+        t.start()
+
     try:
-        while not stop_event.is_set() and not coord.reached_limit():
-            delay = args.interval + rng.uniform(0, args.jitter)
-            if stop_event.wait(delay):
-                break
-
-            if stop_event.is_set() or coord.reached_limit():
-                break
-
-            busy = coord.busy_procs()
-            alive_by_group: dict[str, list[str]] = {}
-            for p in processes:
-                if is_running(p):
-                    alive_by_group.setdefault(group_of(p), []).append(p)
-
-            total_alive = sum(len(v) for v in alive_by_group.values())
-            if total_alive < max(1, args.min_alive):
-                log(f"pocos vivos en total ({total_alive}); salteo")
-                continue
-
-            point = rng.choice(args.points) if args.mode == "random" else next(rr_points)
-            armed_this_round = False
-
-            if is_eof_point(point, args.data_timeout) and eof_points:
-                eligible_eof: list[tuple[str, list[str]]] = []
-                for grp, members in alive_by_group.items():
-                    if len(members) <= args.min_alive:
-                        continue
-                    if coord.has_eof_in_group(grp):
-                        continue
-                    if point not in points_for_group(grp, args.points):
-                        continue
-                    free_members = [m for m in members if m not in busy]
-                    if free_members:
-                        eligible_eof.append((grp, free_members))
-
-                if eligible_eof:
-                    grp, free_members = (
-                        rng.choice(eligible_eof)
-                        if args.mode == "random"
-                        else eligible_eof[0]
-                    )
-                    group_ev = coord.get_or_create_eof_event(grp)
-                    max_to_arm = max(1, len(alive_by_group[grp]) - args.min_alive)
-                    targets = (
-                        rng.sample(free_members, min(len(free_members), max_to_arm))
-                        if args.mode == "random"
-                        else free_members[:max_to_arm]
-                    )
-                    armed_count = 0
-                    for name in targets:
-                        if coord.try_arm(name, point, is_eof=True):
-                            armed_count += 1
-                            log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
-                            coord.spawn_watch(
-                                name, point, None, is_eof=True, group_done_event=group_ev
-                            )
-                    armed_this_round = armed_count > 0
-
-            if not armed_this_round:
-                compatible_data: list[tuple[str, list[str], list[str]]] = []
-                for grp, members in alive_by_group.items():
-                    if len(members) <= args.min_alive:
-                        continue
-                    pool = [m for m in members if m not in busy]
-                    if not pool:
-                        continue
-                    compatible_points = points_for_group(grp, data_points)
-                    if compatible_points:
-                        compatible_data.append((grp, pool, compatible_points))
-
-                if compatible_data:
-                    if args.mode == "random":
-                        grp, pool, compatible_points = rng.choice(compatible_data)
-                        point = rng.choice(compatible_points)
-                        name = rng.choice(pool)
-                    else:
-                        chosen = None
-                        for _ in range(len(processes)):
-                            cand = next(rr_procs)
-                            c_grp = group_of(cand)
-                            for g, pool, c_pts in compatible_data:
-                                if g == c_grp and cand in pool:
-                                    chosen = (g, pool, c_pts, cand)
-                                    break
-                            if chosen:
-                                break
-                        if chosen is None:
-                            grp, pool, compatible_points = compatible_data[0]
-                            name = pool[0]
-                        else:
-                            grp, pool, compatible_points, name = chosen
-                        point = compatible_points[0]
-
-                    timeout = get_point_timeout(point, args.data_timeout)
-                    if coord.try_arm(name, point, is_eof=False):
-                        log(f"armado DATA [{grp}] {name} en {point} ({timeout}s)")
-                        coord.spawn_watch(name, point, timeout, is_eof=False)
-                        armed_this_round = True
-
-            if not armed_this_round:
-                log(f"sin candidatos elegibles en esta ronda (punto={point}); salteo")
+        while not stop_event.wait(0.5):
+            pass
     except KeyboardInterrupt:
         log("interrumpido")
     finally:
         stop_event.set()
         coord.disarm_all_active()
+        for t in loops:
+            t.join(timeout=3.0)
         coord.join_all(timeout=3.0)
 
         log(
