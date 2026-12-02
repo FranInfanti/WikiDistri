@@ -65,7 +65,7 @@ services:
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
       GATEWAY_PREFIX: gateway
-      FILTER_INSTANCES: '3'
+      FILTER_INSTANCES: '5'
       FILTER_QUEUE: filter_queue
       WORD_READER_INSTANCES: '4'
       WORD_READER_QUEUE: word_reader_queue
@@ -87,11 +87,11 @@ services:
       ID: '0'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      FILTER_INSTANCES: '3'
+      FILTER_INSTANCES: '5'
       FILTER_PREFIX: filter
       FILTER_PREFIX_QUEUE: filter_queue
       GATEWAY_PREFIX: gateway
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader_queue
       CRASH_NAME: filter_0
       CRASH_CONTROL_DIR: /crash_control
@@ -115,11 +115,11 @@ services:
       ID: '1'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      FILTER_INSTANCES: '3'
+      FILTER_INSTANCES: '5'
       FILTER_PREFIX: filter
       FILTER_PREFIX_QUEUE: filter_queue
       GATEWAY_PREFIX: gateway
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader_queue
       CRASH_NAME: filter_1
       CRASH_CONTROL_DIR: /crash_control
@@ -143,16 +143,72 @@ services:
       ID: '2'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      FILTER_INSTANCES: '3'
+      FILTER_INSTANCES: '5'
       FILTER_PREFIX: filter
       FILTER_PREFIX_QUEUE: filter_queue
       GATEWAY_PREFIX: gateway
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader_queue
       CRASH_NAME: filter_2
       CRASH_CONTROL_DIR: /crash_control
       WATCHDOG_BASE_PORT: '5000'
       WATCHDOG_HOST: filter_2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  filter_3:
+    build:
+      context: ./src/
+      dockerfile: services/filter/Dockerfile
+    image: filter_3
+    container_name: filter_3
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '3'
+      BATCH_SIZE: '1000'
+      MOM_HOST: rabbitmq
+      FILTER_INSTANCES: '5'
+      FILTER_PREFIX: filter
+      FILTER_PREFIX_QUEUE: filter_queue
+      GATEWAY_PREFIX: gateway
+      IMAGE_DOWNLOADER_INSTANCES: '5'
+      IMAGE_DOWNLOADER_PREFIX: image_downloader_queue
+      CRASH_NAME: filter_3
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5000'
+      WATCHDOG_HOST: filter_3
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  filter_4:
+    build:
+      context: ./src/
+      dockerfile: services/filter/Dockerfile
+    image: filter_4
+    container_name: filter_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '4'
+      BATCH_SIZE: '1000'
+      MOM_HOST: rabbitmq
+      FILTER_INSTANCES: '5'
+      FILTER_PREFIX: filter
+      FILTER_PREFIX_QUEUE: filter_queue
+      GATEWAY_PREFIX: gateway
+      IMAGE_DOWNLOADER_INSTANCES: '5'
+      IMAGE_DOWNLOADER_PREFIX: image_downloader_queue
+      CRASH_NAME: filter_4
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5000'
+      WATCHDOG_HOST: filter_4
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -171,7 +227,7 @@ services:
       ID: '0'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader
       IMAGE_DOWNLOADER_QUEUE_PREFIX: image_downloader_queue
       GATEWAY_PREFIX: gateway
@@ -197,7 +253,7 @@ services:
       ID: '1'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader
       IMAGE_DOWNLOADER_QUEUE_PREFIX: image_downloader_queue
       GATEWAY_PREFIX: gateway
@@ -223,7 +279,7 @@ services:
       ID: '2'
       BATCH_SIZE: '1000'
       MOM_HOST: rabbitmq
-      IMAGE_DOWNLOADER_INSTANCES: '3'
+      IMAGE_DOWNLOADER_INSTANCES: '5'
       IMAGE_DOWNLOADER_PREFIX: image_downloader
       IMAGE_DOWNLOADER_QUEUE_PREFIX: image_downloader_queue
       GATEWAY_PREFIX: gateway
@@ -231,6 +287,58 @@ services:
       CRASH_CONTROL_DIR: /crash_control
       WATCHDOG_BASE_PORT: '5010'
       WATCHDOG_HOST: image_downloader_2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  image_downloader_3:
+    build:
+      context: ./src/
+      dockerfile: services/downloader/Dockerfile
+    image: image_downloader_3
+    container_name: image_downloader_3
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '3'
+      BATCH_SIZE: '1000'
+      MOM_HOST: rabbitmq
+      IMAGE_DOWNLOADER_INSTANCES: '5'
+      IMAGE_DOWNLOADER_PREFIX: image_downloader
+      IMAGE_DOWNLOADER_QUEUE_PREFIX: image_downloader_queue
+      GATEWAY_PREFIX: gateway
+      CRASH_NAME: image_downloader_3
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5010'
+      WATCHDOG_HOST: image_downloader_3
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  image_downloader_4:
+    build:
+      context: ./src/
+      dockerfile: services/downloader/Dockerfile
+    image: image_downloader_4
+    container_name: image_downloader_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '4'
+      BATCH_SIZE: '1000'
+      MOM_HOST: rabbitmq
+      IMAGE_DOWNLOADER_INSTANCES: '5'
+      IMAGE_DOWNLOADER_PREFIX: image_downloader
+      IMAGE_DOWNLOADER_QUEUE_PREFIX: image_downloader_queue
+      GATEWAY_PREFIX: gateway
+      CRASH_NAME: image_downloader_4
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5010'
+      WATCHDOG_HOST: image_downloader_4
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -253,7 +361,7 @@ services:
       WORD_READER_QUEUE: word_reader_queue
       SUM_COUNT_INSTANCES: '10'
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
@@ -283,7 +391,7 @@ services:
       WORD_READER_QUEUE: word_reader_queue
       SUM_COUNT_INSTANCES: '10'
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
@@ -313,7 +421,7 @@ services:
       WORD_READER_QUEUE: word_reader_queue
       SUM_COUNT_INSTANCES: '10'
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
@@ -343,7 +451,7 @@ services:
       WORD_READER_QUEUE: word_reader_queue
       SUM_COUNT_INSTANCES: '10'
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
@@ -375,7 +483,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_0
       CRASH_CONTROL_DIR: /crash_control
@@ -405,7 +513,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_1
       CRASH_CONTROL_DIR: /crash_control
@@ -435,7 +543,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_2
       CRASH_CONTROL_DIR: /crash_control
@@ -465,7 +573,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_3
       CRASH_CONTROL_DIR: /crash_control
@@ -495,7 +603,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_4
       CRASH_CONTROL_DIR: /crash_control
@@ -525,7 +633,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_5
       CRASH_CONTROL_DIR: /crash_control
@@ -555,7 +663,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_6
       CRASH_CONTROL_DIR: /crash_control
@@ -585,7 +693,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_7
       CRASH_CONTROL_DIR: /crash_control
@@ -615,7 +723,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_8
       CRASH_CONTROL_DIR: /crash_control
@@ -645,7 +753,7 @@ services:
       SUM_COUNT_PREFIX: sum_count
       SUM_COUNT_PREFIX_QUEUE: sum_count_queue
       GATEWAY_PREFIX: gateway
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       CRASH_NAME: sum_count_9
       CRASH_CONTROL_DIR: /crash_control
@@ -669,7 +777,7 @@ services:
       ID: '0'
       TOP_SIZE: '20'
       MOM_HOST: rabbitmq
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX: join_top
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       SUM_COUNT_INSTANCES: '10'
@@ -696,7 +804,7 @@ services:
       ID: '1'
       TOP_SIZE: '20'
       MOM_HOST: rabbitmq
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX: join_top
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       SUM_COUNT_INSTANCES: '10'
@@ -723,7 +831,7 @@ services:
       ID: '2'
       TOP_SIZE: '20'
       MOM_HOST: rabbitmq
-      JOIN_TOP_INSTANCES: '3'
+      JOIN_TOP_INSTANCES: '5'
       JOIN_TOP_PREFIX: join_top
       JOIN_TOP_PREFIX_QUEUE: join_top_queue
       SUM_COUNT_INSTANCES: '10'
@@ -732,6 +840,60 @@ services:
       CRASH_CONTROL_DIR: /crash_control
       WATCHDOG_BASE_PORT: '5040'
       WATCHDOG_HOST: join_top_2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  join_top_3:
+    build:
+      context: ./src/
+      dockerfile: services/join_top/Dockerfile
+    image: join_top_3
+    container_name: join_top_3
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '3'
+      TOP_SIZE: '20'
+      MOM_HOST: rabbitmq
+      JOIN_TOP_INSTANCES: '5'
+      JOIN_TOP_PREFIX: join_top
+      JOIN_TOP_PREFIX_QUEUE: join_top_queue
+      SUM_COUNT_INSTANCES: '10'
+      GATEWAY_PREFIX: gateway
+      CRASH_NAME: join_top_3
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5040'
+      WATCHDOG_HOST: join_top_3
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  join_top_4:
+    build:
+      context: ./src/
+      dockerfile: services/join_top/Dockerfile
+    image: join_top_4
+    container_name: join_top_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '4'
+      TOP_SIZE: '20'
+      MOM_HOST: rabbitmq
+      JOIN_TOP_INSTANCES: '5'
+      JOIN_TOP_PREFIX: join_top
+      JOIN_TOP_PREFIX_QUEUE: join_top_queue
+      SUM_COUNT_INSTANCES: '10'
+      GATEWAY_PREFIX: gateway
+      CRASH_NAME: join_top_4
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5040'
+      WATCHDOG_HOST: join_top_4
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -749,10 +911,10 @@ services:
       LOG_LEVEL: INFO
       ID: '0'
       MOM_HOST: rabbitmq
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX: sum_amount
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_QUEUE_PREFIX: average_queue
       CRASH_NAME: sum_amount_0
       CRASH_CONTROL_DIR: /crash_control
@@ -775,10 +937,10 @@ services:
       LOG_LEVEL: INFO
       ID: '1'
       MOM_HOST: rabbitmq
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX: sum_amount
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_QUEUE_PREFIX: average_queue
       CRASH_NAME: sum_amount_1
       CRASH_CONTROL_DIR: /crash_control
@@ -801,15 +963,67 @@ services:
       LOG_LEVEL: INFO
       ID: '2'
       MOM_HOST: rabbitmq
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       SUM_AMOUNT_PREFIX: sum_amount
       SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_QUEUE_PREFIX: average_queue
       CRASH_NAME: sum_amount_2
       CRASH_CONTROL_DIR: /crash_control
       WATCHDOG_BASE_PORT: '5050'
       WATCHDOG_HOST: sum_amount_2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  sum_amount_3:
+    build:
+      context: ./src/
+      dockerfile: services/sum_amount/Dockerfile
+    image: sum_amount_3
+    container_name: sum_amount_3
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '3'
+      MOM_HOST: rabbitmq
+      SUM_AMOUNT_INSTANCES: '5'
+      SUM_AMOUNT_PREFIX: sum_amount
+      SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
+      AVERAGE_INSTANCES: '5'
+      AVERAGE_QUEUE_PREFIX: average_queue
+      CRASH_NAME: sum_amount_3
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5050'
+      WATCHDOG_HOST: sum_amount_3
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  sum_amount_4:
+    build:
+      context: ./src/
+      dockerfile: services/sum_amount/Dockerfile
+    image: sum_amount_4
+    container_name: sum_amount_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '4'
+      MOM_HOST: rabbitmq
+      SUM_AMOUNT_INSTANCES: '5'
+      SUM_AMOUNT_PREFIX: sum_amount
+      SUM_AMOUNT_PREFIX_QUEUE: sum_amount_queue
+      AVERAGE_INSTANCES: '5'
+      AVERAGE_QUEUE_PREFIX: average_queue
+      CRASH_NAME: sum_amount_4
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5050'
+      WATCHDOG_HOST: sum_amount_4
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -827,10 +1041,10 @@ services:
       LOG_LEVEL: INFO
       ID: '0'
       MOM_HOST: rabbitmq
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_PREFIX: average
       AVERAGE_QUEUE_PREFIX: average_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
       CRASH_NAME: average_0
@@ -854,10 +1068,10 @@ services:
       LOG_LEVEL: INFO
       ID: '1'
       MOM_HOST: rabbitmq
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_PREFIX: average
       AVERAGE_QUEUE_PREFIX: average_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
       CRASH_NAME: average_1
@@ -881,16 +1095,70 @@ services:
       LOG_LEVEL: INFO
       ID: '2'
       MOM_HOST: rabbitmq
-      AVERAGE_INSTANCES: '3'
+      AVERAGE_INSTANCES: '5'
       AVERAGE_PREFIX: average
       AVERAGE_QUEUE_PREFIX: average_queue
-      SUM_AMOUNT_INSTANCES: '3'
+      SUM_AMOUNT_INSTANCES: '5'
       JOIN_AVERAGE_INSTANCES: '10'
       JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
       CRASH_NAME: average_2
       CRASH_CONTROL_DIR: /crash_control
       WATCHDOG_BASE_PORT: '5060'
       WATCHDOG_HOST: average_2
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  average_3:
+    build:
+      context: ./src/
+      dockerfile: services/average/Dockerfile
+    image: average_3
+    container_name: average_3
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '3'
+      MOM_HOST: rabbitmq
+      AVERAGE_INSTANCES: '5'
+      AVERAGE_PREFIX: average
+      AVERAGE_QUEUE_PREFIX: average_queue
+      SUM_AMOUNT_INSTANCES: '5'
+      JOIN_AVERAGE_INSTANCES: '10'
+      JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
+      CRASH_NAME: average_3
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5060'
+      WATCHDOG_HOST: average_3
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+  average_4:
+    build:
+      context: ./src/
+      dockerfile: services/average/Dockerfile
+    image: average_4
+    container_name: average_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      LOG_LEVEL: INFO
+      ID: '4'
+      MOM_HOST: rabbitmq
+      AVERAGE_INSTANCES: '5'
+      AVERAGE_PREFIX: average
+      AVERAGE_QUEUE_PREFIX: average_queue
+      SUM_AMOUNT_INSTANCES: '5'
+      JOIN_AVERAGE_INSTANCES: '10'
+      JOIN_AVERAGE_PREFIX_QUEUE: join_average_queue
+      CRASH_NAME: average_4
+      CRASH_CONTROL_DIR: /crash_control
+      WATCHDOG_BASE_PORT: '5060'
+      WATCHDOG_HOST: average_4
     depends_on:
       rabbitmq:
         condition: service_healthy
