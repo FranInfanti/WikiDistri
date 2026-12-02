@@ -31,6 +31,63 @@ GROUPS: dict[str, list[str]] = {
     "join_average": [f"join_average_{i}" for i in range(10)],
 }
 
+GROUP_POINTS: dict[str, list[str]] = {
+    "readers": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+        "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
+        "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
+        "AFTER_COMMITTING_PHASE",
+    ],
+    "filters": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_FILTER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+        "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
+        "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
+        "AFTER_COMMITTING_PHASE",
+    ],
+    "downloaders": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "AFTER_STARTING_EOF",
+        "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
+        "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+    ],
+    "sum_count": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_PROCESSED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
+        "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED", "AFTER_EOF_COMPLETED",
+        "AFTER_COMMIT_SENT", "BEFORE_SNAPSHOT", "AFTER_SNAPSHOT",
+        "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
+        "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+    ],
+    "sum_amount": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+        "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+        "AFTER_EOF_COMPLETED", "AFTER_COMMIT_SENT", "BEFORE_SEND_PREPARE",
+        "AFTER_SEND_PREPARE", "BEFORE_SEND_OK", "AFTER_SEND_OK",
+        "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+    ],
+    "join_top": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+    ],
+    "average": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+    ],
+    "join_average": [
+        "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+        "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+        "AFTER_AVERAGE_SAVED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
+        "AFTER_EOF_ACK", "AFTER_EOF_ABSORBED", "AFTER_EOF_SENT",
+        "AFTER_BUFFERED_SENT",
+    ],
+}
+
 PROCESS_TO_GROUP: dict[str, str] = {
     proc: group
     for group, members in GROUPS.items()
@@ -44,24 +101,35 @@ POINT_TIMEOUTS: dict[str, float | None] = {
     "AFTER_SAVE_PENDING": 10.0,
     "AFTER_DATA_ACK": 10.0,
     "AFTER_DATA_PROCESSED": 10.0,
+    "AFTER_DATA_READER": 10.0,
+    "AFTER_DATA_FILTER": 10.0,
     "AFTER_DATA_COMPLETED": 15.0,
+    "AFTER_AVERAGE_SAVED": 10.0,
+    "AFTER_BUFFERED_SENT": 10.0,
+    "AFTER_COMMIT_SENT": 10.0,
+    "BEFORE_SNAPSHOT": 10.0,
+    "AFTER_SNAPSHOT": 10.0,
+    "AFTER_STARTING_EOF": None,
     "BEFORE_SAVE_EOF": None,
     "AFTER_SAVE_EOF": None,
     "AFTER_EOF_ACK": None,
     "BEFORE_EOF_COMPLETED": None,
     "AFTER_EOF_COMPLETED": None,
+    "AFTER_EOF_SENT": None,
+    "AFTER_EOF_ABSORBED": None,
+    "BEFORE_SEND_PREPARE": None,
+    "AFTER_SEND_PREPARE": None,
+    "BEFORE_SEND_OK": None,
+    "AFTER_SEND_OK": None,
+    "BEFORE_COMMITTING_PHASE": None,
+    "AFTER_COMMITTING_PHASE": None,
 }
 
-DEFAULT_POINTS = [
-    "BEFORE_SAVE_PENDING",
-    "AFTER_SAVE_PENDING",
-    "AFTER_DATA_ACK",
-    "AFTER_DATA_PROCESSED",
-    "AFTER_DATA_COMPLETED",
-    "BEFORE_SAVE_EOF",
-    "AFTER_SAVE_EOF",
-    "AFTER_EOF_ACK",
-]
+DEFAULT_POINTS = sorted({point for points in GROUP_POINTS.values() for point in points})
+
+def points_for_group(group: str, points: list[str]) -> list[str]:
+    allowed = GROUP_POINTS.get(group, [])
+    return [point for point in points if point in allowed]
 
 def log(msg: str) -> None:
     print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
@@ -145,6 +213,8 @@ def arm(via: str, control_dir: str, name: str, point: str) -> bool:
 
 def disarm(via: str, control_dir: str, name: str) -> None:
     if via == "exec":
+        if not is_running(name):
+            return
         _exec(name, 'rm -f "$1/$2"', control_dir, name)
         return
     try:
@@ -176,12 +246,6 @@ def wait_until_stopped(
         stop_event.wait(0.5)
     return False, "aborted"
 
-def start_container(name: str) -> bool:
-    out = subprocess.run(["docker", "start", name], capture_output=True, text=True)
-    if out.returncode != 0:
-        log(f"no se pudo levantar {name}: {out.stderr.strip()}")
-        return False
-    return True
 
 class ChaosCoordinator:
     def __init__(
@@ -233,6 +297,8 @@ class ChaosCoordinator:
                 ev = self.eof_groups.get(grp)
                 if ev is not None and ev.is_set():
                     return False
+            if point not in GROUP_POINTS.get(grp, []):
+                return False
             if not arm(self.via, self.control_dir, name, point):
                 return False
             self.armed_procs.add(name)
@@ -327,9 +393,12 @@ class ChaosCoordinator:
             self.release(name, is_eof)
 
     def disarm_all_active(self) -> None:
-        for ev in list(self.eof_groups.values()):
+        with self.lock:
+            events = list(self.eof_groups.values())
+            procs = list(self.armed_procs)
+        for ev in events:
             ev.set()
-        for proc in self.busy_procs():
+        for proc in procs:
             disarm(self.via, self.control_dir, proc)
 
     def join_all(self, timeout: float = 3.0) -> None:
@@ -369,7 +438,7 @@ def main() -> int:
     ap.add_argument(
         "--min-alive",
         type=int,
-        default=1,
+        default=2,
         help="mínimo de contenedores vivos que deben quedar en el grupo tras crashear",
     )
     ap.add_argument("--arm-via", choices=("exec", "volume"), default="exec")
@@ -423,72 +492,80 @@ def main() -> int:
                 continue
 
             point = rng.choice(args.points) if args.mode == "random" else next(rr_points)
-            timeout = get_point_timeout(point, args.data_timeout)
-            want_eof = is_eof_point(point, args.data_timeout)
-
             armed_this_round = False
 
-            if want_eof and eof_points:
-                eligible_groups: list[tuple[str, list[str]]] = []
+            if is_eof_point(point, args.data_timeout) and eof_points:
+                eligible_eof: list[tuple[str, list[str]]] = []
                 for grp, members in alive_by_group.items():
                     if len(members) <= args.min_alive:
                         continue
                     if coord.has_eof_in_group(grp):
                         continue
+                    if point not in points_for_group(grp, args.points):
+                        continue
                     free_members = [m for m in members if m not in busy]
                     if free_members:
-                        eligible_groups.append((grp, free_members))
+                        eligible_eof.append((grp, free_members))
 
-                if eligible_groups:
-                    grp, free_members = rng.choice(eligible_groups)
+                if eligible_eof:
+                    grp, free_members = (
+                        rng.choice(eligible_eof)
+                        if args.mode == "random"
+                        else eligible_eof[0]
+                    )
                     group_ev = coord.get_or_create_eof_event(grp)
-                    # Dejamos al menos min_alive vivos sin armar si es posible.
                     max_to_arm = max(1, len(alive_by_group[grp]) - args.min_alive)
-                    targets = free_members[:max_to_arm] if args.mode != "random" else rng.sample(
-                        free_members, min(len(free_members), max_to_arm)
+                    targets = (
+                        rng.sample(free_members, min(len(free_members), max_to_arm))
+                        if args.mode == "random"
+                        else free_members[:max_to_arm]
                     )
                     armed_count = 0
                     for name in targets:
                         if coord.try_arm(name, point, is_eof=True):
                             armed_count += 1
                             log(f"armado EOF [{grp}] {name} en {point} (sin timeout)")
-                            coord.spawn_watch(name, point, None, is_eof=True, group_done_event=group_ev)
+                            coord.spawn_watch(
+                                name, point, None, is_eof=True, group_done_event=group_ev
+                            )
                     armed_this_round = armed_count > 0
-                elif data_points:
-                    point = rng.choice(data_points)
-                    timeout = get_point_timeout(point, args.data_timeout)
-                    want_eof = False
 
-            if not want_eof and data_points:
-                eligible_data: list[tuple[str, list[str]]] = []
+            if not armed_this_round:
+                compatible_data: list[tuple[str, list[str], list[str]]] = []
                 for grp, members in alive_by_group.items():
                     if len(members) <= args.min_alive:
                         continue
                     pool = [m for m in members if m not in busy]
-                    if pool:
-                        eligible_data.append((grp, pool))
+                    if not pool:
+                        continue
+                    compatible_points = points_for_group(grp, data_points)
+                    if compatible_points:
+                        compatible_data.append((grp, pool, compatible_points))
 
-                if eligible_data:
+                if compatible_data:
                     if args.mode == "random":
-                        grp, pool = rng.choice(eligible_data)
+                        grp, pool, compatible_points = rng.choice(compatible_data)
+                        point = rng.choice(compatible_points)
                         name = rng.choice(pool)
                     else:
                         chosen = None
                         for _ in range(len(processes)):
                             cand = next(rr_procs)
                             c_grp = group_of(cand)
-                            for g, pool in eligible_data:
+                            for g, pool, c_pts in compatible_data:
                                 if g == c_grp and cand in pool:
-                                    chosen = (g, cand)
+                                    chosen = (g, pool, c_pts, cand)
                                     break
                             if chosen:
                                 break
                         if chosen is None:
-                            grp, pool = eligible_data[0]
+                            grp, pool, compatible_points = compatible_data[0]
                             name = pool[0]
                         else:
-                            grp, name = chosen
+                            grp, pool, compatible_points, name = chosen
+                        point = compatible_points[0]
 
+                    timeout = get_point_timeout(point, args.data_timeout)
                     if coord.try_arm(name, point, is_eof=False):
                         log(f"armado DATA [{grp}] {name} en {point} ({timeout}s)")
                         coord.spawn_watch(name, point, timeout, is_eof=False)
@@ -501,8 +578,6 @@ def main() -> int:
     finally:
         stop_event.set()
         coord.disarm_all_active()
-        for p in processes:
-            disarm(via, args.control_dir, p)
         coord.join_all(timeout=3.0)
 
         log(
@@ -512,7 +587,6 @@ def main() -> int:
         )
         for (n, pt), c in sorted(coord.crashed.items()):
             log(f"  crash     {n:<16} {pt:<22} x{c}")
-
         for (n, pt), c in sorted(coord.cancelled.items()):
             log(f"  cancelado {n:<16} {pt:<22} x{c}")
 
