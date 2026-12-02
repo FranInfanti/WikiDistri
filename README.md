@@ -24,6 +24,10 @@ To run the whole system, including the clients, use:
 docker compose --profile client up --build
 ```
 
-## Pruebas de tolerancia a fallos
+## Fault Tolerance Testing
 
-Para configurar y ejecutar crashes controlados con Docker, consultá [docs/CHAOS.md](docs/CHAOS.md). El script usa `scripts/chaos.py` y la configuración `config/chaos.toml`.
+The project supports fault tolerance testing through controlled crash simulations in Docker containers.
+
+For instructions on configuring and running these tests, refer to the [Chaos Testing Guide](docs/CHAOS.md).
+
+Tests are executed using `scripts/chaos.py`, with parameters defined in `config/chaos.toml`.
