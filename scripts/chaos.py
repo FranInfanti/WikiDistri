@@ -26,7 +26,7 @@ from datetime import datetime
 from pathlib import Path
 import tomllib
 
-DEFAULT_CONFIG = Path(__file__).with_name("chaos.toml")
+DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "chaos.toml"
 
 INTERVAL: float = 10.0
 MIN_ALIVE: int = 2
