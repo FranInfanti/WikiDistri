@@ -30,7 +30,7 @@ SUM_AMOUNT_PREFIX_QUEUE = os.environ.get("SUM_AMOUNT_PREFIX_QUEUE", "sum_amount_
 JOIN_AVERAGE_INSTANCES = int(os.environ.get("JOIN_AVERAGE_INSTANCES", 1))
 JOIN_AVERAGE_PREFIX_QUEUE = os.environ.get("JOIN_AVERAGE_PREFIX_QUEUE", "join_average_queue")
 
-READER_STATE_PATH = os.environ.get("READER_STATE_PATH", f"tmp/{WORD_READER_PREFIX}/{ID}/state.log")
+READER_STATE_PATH = os.environ.get("READER_STATE_PATH", f"tmp/state.log")
 
 _CUTOFF_YEAR = 2021
 _DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -124,6 +124,7 @@ class WordReader:
             instances=WORD_READER_INSTANCES,
             on_all_recv=self._on_recv_all,
             get_tracker=self._get_tracker,
+            state_path="tmp/eof/state.json"
         )
         self.coordinator.start()
 
