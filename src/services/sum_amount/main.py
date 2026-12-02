@@ -65,6 +65,7 @@ class SumAmount:
             on_all_recv=self._on_all_recv,
             on_commit=self._on_commit,
             get_tracker=self._get_tracker,
+            state_path="tmp/eof/state.json"
         )
         self.coordinator.start()
 
@@ -92,7 +93,10 @@ class SumAmount:
             rec = self._state.get(msg_key)
             tracker = self._get_tracker(req_id)
             tracker.record_recv(rec.get("recv_delta", 0))
-            self.partials[req_id] = [rec.get("amount_delta", 0), rec.get("recv_delta", 0)]
+            with self.state_lock:
+                acc = self.partials.setdefault(req_id, [0, 0])
+                acc[0] += rec.get("amount_delta", 0)
+                acc[1] += rec.get("articles_delta", 0)
 
         for msg_key in self._state.pending(_PENDING_STAGE):
             try:
@@ -104,7 +108,6 @@ class SumAmount:
                 continue
 
             rec = self._state.get(msg_key)
-            batches = rec.get("batches")
             payload = rec.get("payload")
             if payload is None:
                 logging.error(
@@ -115,14 +118,40 @@ class SumAmount:
 
             logging.info("Replaying PENDING batch req_id=%s batch_id=%s", req_id, batch_id)
             partial = self._accumulate(req_id, payload)
-            tracker = self._get_tracker(req_id)
-            tracker.record_recv(batches)
+            with self._trackers_lock:
+                tracker = self._get_tracker(req_id)
+                tracker.record_recv(1)
 
             self._state.put(msg_key, {
                 "stage": _COMPLETED_STAGE,
-                "recv_delta": batches,
+                "recv_delta": 1,
+                "articles_delta": len(payload),
                 "amount_delta": partial,
             })
+
+        for eof_key in self._state.pending(_EOF_PENDING_STAGE):
+            try:
+                _, req_id_str, _ = eof_key.split(":")
+                req_id = int(req_id_str)
+            except ValueError:
+                logging.warning("Skipping malformed EOF_PENDING key: %s", eof_key)
+                continue
+
+            rec = self._state.get(eof_key)
+
+            logging.info(
+                "Replaying EOF_PENDING req_id=%s with expected_messages=%s",
+                req_id,
+                rec.get("expected", 0),
+            )
+            self._pending_eof[req_id] = eof_key
+            already_finished = self.coordinator.on_eof(
+                req_id=req_id,
+                expected_messages=rec.get("expected", 0),
+            )
+            if already_finished:
+                self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
+                self._pending_eof.pop(req_id, None)
 
 
     def _sigterm_handler(self, _signum, _frame):
@@ -244,7 +273,8 @@ class SumAmount:
 
         self._state.put(msg_key, {
             "stage": _COMPLETED_STAGE,
-            "amount_delta": partial, 
+            "amount_delta": partial,
+            "articles_delta": len(messages),
             "recv_delta": 1,
         })
         fault_tolerance.crash(at="AFTER_DATA_COMPLETED")
