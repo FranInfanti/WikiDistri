@@ -79,7 +79,7 @@ class JoinTop:
 
         for key in self._state.pending(_PENDING_STAGE):
             try:
-                _, req_id_str, _ = key.split(":")
+                _, req_id_str, _ = key.split(":", 2)
                 req_id = int(req_id_str)
             except ValueError:
                 logging.warning("Skipping malformed PENDING key: %s", key)
