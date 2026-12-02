@@ -169,7 +169,6 @@ class Average:
             new_recv = recv | {sum_id}
             new_totals = [totals[0] + words, totals[1] + articles]
 
-            # Persist first, then update memory.
             self._state.put(f"agg:{req_id}", {
                 "stage": _AGGREGATE_STAGE,
                 "recv": sorted(new_recv),
@@ -219,7 +218,7 @@ class Average:
 
 
     def _handle_data(self, ack: Callable, *args):
-        batch_id, req_id, batches, messages = args
+        batch_id, req_id, _, messages = args
         msg_key = f"batch:{req_id}:{batch_id}"
 
         stage = self._state.get(msg_key).get("stage")

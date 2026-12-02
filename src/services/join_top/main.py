@@ -91,7 +91,7 @@ class JoinTop:
                 continue
 
             logging.info("Replaying PENDING batch %s", key)
-            self._add_partial(req_id, payload)  # idempotent thanks to "recv"
+            self._add_partial(req_id, payload)
             self._state.delete(key)
 
         with self._requests_lock:
@@ -199,10 +199,10 @@ class JoinTop:
 
 
     def _handle_data(self, ack: Callable, *args):
-        batch_id, req_id, batches, messages = args
+        batch_id, req_id, _, messages = args
         msg_key = f"batch:{req_id}:{batch_id}"
 
-        if self._state.get(msg_key).get("stage") is not None:  # fix: era .get(stage)
+        if self._state.get(msg_key).get("stage") is not None:
             logging.warning(f"Duplicate redelivery from broker for req_id={req_id}; acknowledge and discard")
             ack()
             return

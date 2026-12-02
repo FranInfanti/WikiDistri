@@ -210,7 +210,6 @@ class SumCount:
         chunk = []
         sent = index = 0
 
-        # sorted: chunk `index` holds the same words after a replay
         for word, (en_count, fr_count) in sorted(request_words.items()):
             if en_count > 0 and fr_count > 0:
                 chunk.append(word)
@@ -291,14 +290,11 @@ class SumCount:
             self._since.pop(req_id, None)
             self._journal.pop(req_id, None)
 
-        # send common words in English and French to the Gateway
         self._send_common_words(req_id, request_words)
-
-        # send the partial top of words to the Top Process
         self._send_partial_top(req_id, request_words)
+
         fault_tolerance.crash(at="AFTER_COMMIT_SENT")
 
-        # Everything was sent: the persisted state of the request is no longer needed.
         with self._words_lock:
             self._words_state.delete(f"words:{req_id}")
 
@@ -321,7 +317,6 @@ class SumCount:
         self._journal[req_id] = [(s, k) for s, k in entries if s > seq]
         # All of the batches that have been saved are now in a _COMPLETED_STAGE
         self._state.put_many({k: {"stage": _COMPLETED_STAGE} for s, k in entries if s <= seq})
-        # Resets the _since counter
         self._since[req_id] = 0
 
     def _accumulate(self, req_id, _, entries, seq):
@@ -335,7 +330,6 @@ class SumCount:
 
             self._since[req_id] = self._since.get(req_id, 0) + 1
             if self._since[req_id] >= SNAPSHOT_EVERY:
-                # solo la copia y el bookkeeping bajo lock
                 words_copy = {w: c[:] for w, c in request_words.items()}
                 entries_j = self._journal.get(req_id, [])
                 self._journal[req_id] = [(s, k) for s, k in entries_j if s > seq]
