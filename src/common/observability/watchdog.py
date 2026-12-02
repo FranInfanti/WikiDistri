@@ -171,10 +171,12 @@ class Watchdog:
                 5000,
             )
             sock.connect(addr)
+            logging.info(
+                "Successfully to connect %s", addr[0],
+            )
         except OSError as exc:
             logging.warning(
-                "Failed to connect to peer_%s at %s:%s: %s",
-                peer_id, addr[0], addr[1], exc,
+                "Failed to connect to %s: %s", addr[0], exc,
             )
             self._close_socket(sock)
             return None
