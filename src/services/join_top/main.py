@@ -24,7 +24,7 @@ JOIN_TOP_PREFIX_QUEUE = os.environ.get("JOIN_TOP_PREFIX_QUEUE", "join_top_queue"
 SUM_COUNT_INSTANCES = int(os.environ.get("SUM_COUNT_INSTANCES", 1))
 GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "gateway")
 
-JOIN_TOP_STATE_PATH = os.environ.get("JOIN_TOP_STATE_PATH", "tmp/state.json")
+JOIN_TOP_STATE_PATH = os.environ.get("JOIN_TOP_STATE_PATH", "tmp/state.log")
 
 # Single store for per-message idempotency and crash recovery.  Keys:
 #   "batch:{req_id}:{batch_id}" → DATA batches received but not yet aggregated
@@ -42,7 +42,7 @@ class JoinTop:
         signal.signal(signal.SIGTERM, self._sigterm_handler)
 
         self._is_running = True
-        self._state = storage.AtomicStore(JOIN_TOP_STATE_PATH)
+        self._state = storage.AppendOnlyStore(JOIN_TOP_STATE_PATH)
 
         # req_id -> (sum_ids recibidos, {word: count})
         self._requests: dict[int, tuple[set[int], list[list]]] = {}
@@ -91,7 +91,7 @@ class JoinTop:
                 continue
 
             logging.info("Replaying PENDING batch %s", key)
-            self._add_partial(req_id, payload)  # idempotent thanks to "recv"
+            self._add_partial(req_id, payload)
             self._state.delete(key)
 
         with self._requests_lock:
@@ -124,6 +124,11 @@ class JoinTop:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
 
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the WordReader state store")
+        
         try:
             self.input_queue.close()
         except Exception:
@@ -194,10 +199,10 @@ class JoinTop:
 
 
     def _handle_data(self, ack: Callable, *args):
-        batch_id, req_id, batches, messages = args
+        batch_id, req_id, _, messages = args
         msg_key = f"batch:{req_id}:{batch_id}"
 
-        if self._state.get(msg_key).get("stage") is not None:  # fix: era .get(stage)
+        if self._state.get(msg_key).get("stage") is not None:
             logging.warning(f"Duplicate redelivery from broker for req_id={req_id}; acknowledge and discard")
             ack()
             return

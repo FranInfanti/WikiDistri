@@ -222,6 +222,7 @@ class Client:
                     if batches != 0 or payload:
                         raise ValueError("Invalid EOF from Gateway")
 
+                    logging.info("The EOF has been received; goodbye")
                     self.received_eof = True
                     return
 

@@ -239,11 +239,13 @@ class Gateway:
                 message_protocol.external.recv_message(session_socket)
             )
             if opcode == message_protocol.OPCODE_ACK:
+                logging.info("Received OPCODE_ACK for req_id=%s", req_id)
                 with self.clients_requests_lock:
                     if (
                         self.clients_requests.get(req_id) is client_req
                         and client_req.client_socket is session_socket
                     ):
+                        logging.info("Closing the connection for req_id=%s; goodbye", req_id)
                         self.clients_requests.pop(req_id, None)
                         client_req.close()
                 return

@@ -23,3 +23,7 @@ To run the whole system, including the clients, use:
 ```bash
 docker compose --profile client up --build
 ```
+
+## Pruebas de tolerancia a fallos
+
+Para configurar y ejecutar crashes controlados con Docker, consultá [docs/CHAOS.md](docs/CHAOS.md). El script usa `scripts/chaos.py` y la configuración `config/chaos.toml`.

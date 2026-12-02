@@ -1,0 +1,91 @@
+[chaos]
+interval = 10.0
+min_alive = 3 
+control_dir = "/crash_control"
+default_data_timeout = 5.0 
+
+[groups]
+readers = ["word_reader_0", "word_reader_1", "word_reader_2", "word_reader_3", "word_reader_4"]
+filters = ["filter_0", "filter_1", "filter_2", "filter_3", "filter_4"]
+downloaders = ["image_downloader_0", "image_downloader_1", "image_downloader_2"]
+sum_count = [
+  "sum_count_0", "sum_count_1", "sum_count_2", "sum_count_3", "sum_count_4",
+  "sum_count_5", "sum_count_6", "sum_count_7", "sum_count_8", "sum_count_9",
+]
+sum_amount = ["sum_amount_0", "sum_amount_1", "sum_amount_2", "sum_amount_3", "sum_amount_4"]
+join_top = ["join_top_0", "join_top_1", "join_top_2", "join_top_3", "join_top_4"]
+average = ["average_0", "average_1", "average_2", "average_3", "average_4"]
+join_average = [
+  "join_average_0", "join_average_1", "join_average_2", "join_average_3", "join_average_4",
+  "join_average_5", "join_average_6", "join_average_7", "join_average_8", "join_average_9",
+]
+
+[group_points]
+readers = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+  "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+  "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
+  "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
+  "AFTER_COMMITTING_PHASE",
+]
+filters = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_FILTER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+  "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+  "AFTER_EOF_COMPLETED", "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE",
+  "BEFORE_SEND_OK", "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE",
+  "AFTER_COMMITTING_PHASE",
+]
+downloaders = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+  "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "AFTER_STARTING_EOF",
+  "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
+  "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+]
+sum_count = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_PROCESSED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
+  "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED", "AFTER_EOF_COMPLETED",
+  "AFTER_COMMIT_SENT", "BEFORE_SNAPSHOT", "AFTER_SNAPSHOT",
+  "BEFORE_SEND_PREPARE", "AFTER_SEND_PREPARE", "BEFORE_SEND_OK",
+  "AFTER_SEND_OK", "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+]
+sum_amount = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_READER", "AFTER_DATA_COMPLETED", "BEFORE_SAVE_EOF",
+  "AFTER_SAVE_EOF", "AFTER_EOF_ACK", "BEFORE_EOF_COMPLETED",
+  "AFTER_EOF_COMPLETED", "AFTER_COMMIT_SENT", "BEFORE_SEND_PREPARE",
+  "AFTER_SEND_PREPARE", "BEFORE_SEND_OK", "AFTER_SEND_OK",
+  "BEFORE_COMMITTING_PHASE", "AFTER_COMMITTING_PHASE",
+]
+join_top = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+]
+average = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+]
+join_average = [
+  "BEFORE_SAVE_PENDING", "AFTER_SAVE_PENDING", "AFTER_DATA_ACK",
+  "AFTER_DATA_PROCESSED", "AFTER_DATA_COMPLETED",
+  "AFTER_AVERAGE_SAVED", "BEFORE_SAVE_EOF", "AFTER_SAVE_EOF",
+  "AFTER_EOF_ACK", "AFTER_EOF_ABSORBED", "AFTER_EOF_SENT",
+  "AFTER_BUFFERED_SENT",
+]
+
+[point_timeouts]
+BEFORE_SAVE_PENDING = 10.0
+AFTER_SAVE_PENDING = 10.0
+AFTER_DATA_ACK = 10.0
+AFTER_DATA_PROCESSED = 10.0
+AFTER_DATA_READER = 10.0
+AFTER_DATA_FILTER = 10.0
+AFTER_DATA_COMPLETED = 15.0
+AFTER_AVERAGE_SAVED = 10.0
+AFTER_BUFFERED_SENT = 10.0
+AFTER_COMMIT_SENT = 10.0
+BEFORE_SNAPSHOT = 10.0
+AFTER_SNAPSHOT = 10.0

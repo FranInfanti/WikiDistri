@@ -31,7 +31,7 @@ JOIN_AVERAGE_PREFIX_QUEUE = os.environ.get("JOIN_AVERAGE_PREFIX_QUEUE", "join_av
 #   "agg:{req_id}"              → running aggregate of a request
 #       AGGREGATING : {"stage": AGGREGATING, "recv": [sum_id, ...], "words": N, "articles": N}
 #       FINISHED    : {"stage": FINISHED}
-AVERAGE_STATE_PATH = os.environ.get("AVERAGE_STATE_PATH", f"tmp/state.json")
+AVERAGE_STATE_PATH = os.environ.get("AVERAGE_STATE_PATH", f"tmp/state.log")
 
 _PENDING_STAGE = "PENDING"
 _COMPLETED_STAGE = "COMPLETED"
@@ -45,7 +45,7 @@ class Average:
         signal.signal(signal.SIGTERM, self._sigterm_handler)
 
         self._is_running = True
-        self._state = storage.AtomicStore(AVERAGE_STATE_PATH)
+        self._state = storage.AppendOnlyStore(AVERAGE_STATE_PATH)
 
         self._requests: dict[int, tuple[set[int], list[int]]] = {}
         self._requests_lock = threading.Lock()
@@ -136,6 +136,11 @@ class Average:
                 timed_out.append(name)
 
         try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the Average state store")
+
+        try:
             self.input_queue.close()
         except Exception:
             logging.warning("An error occurred while trying to close the input queue")
@@ -164,7 +169,6 @@ class Average:
             new_recv = recv | {sum_id}
             new_totals = [totals[0] + words, totals[1] + articles]
 
-            # Persist first, then update memory.
             self._state.put(f"agg:{req_id}", {
                 "stage": _AGGREGATE_STAGE,
                 "recv": sorted(new_recv),
@@ -214,7 +218,7 @@ class Average:
 
 
     def _handle_data(self, ack: Callable, *args):
-        batch_id, req_id, batches, messages = args
+        batch_id, req_id, _, messages = args
         msg_key = f"batch:{req_id}:{batch_id}"
 
         stage = self._state.get(msg_key).get("stage")

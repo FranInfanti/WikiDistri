@@ -22,7 +22,7 @@ SUM_AMOUNT_PREFIX_QUEUE = os.environ.get("SUM_AMOUNT_PREFIX_QUEUE", "sum_amount_
 AVERAGE_INSTANCES = int(os.environ.get("AVERAGE_INSTANCES", 1))
 AVERAGE_QUEUE_PREFIX = os.environ.get("AVERAGE_QUEUE_PREFIX", "average_queue")
 
-AMOUNT_STATE_PATH = os.environ.get("AMOUNT_STATE_PATH", f"tmp/state.json")
+AMOUNT_STATE_PATH = os.environ.get("AMOUNT_STATE_PATH", f"tmp/state.log")
 
 _PENDING_STAGE = "PENDING"
 _COMPLETED_STAGE = "COMPLETED"
@@ -43,7 +43,7 @@ class SumAmount:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        self._state = storage.AtomicStore(AMOUNT_STATE_PATH)
+        self._state = storage.AppendOnlyStore(AMOUNT_STATE_PATH)
         self._pending_eof: dict[int, str] = {}
 
         self.input_queue = middleware.MessageMiddlewareQueueRabbitMQ(
@@ -146,6 +146,11 @@ class SumAmount:
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
+
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the SumAmount state store")
 
         try:
             self.input_queue.close()

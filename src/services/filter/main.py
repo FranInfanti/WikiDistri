@@ -34,7 +34,7 @@ IMAGE_DOWNLOADER_PREFIX = os.environ.get("IMAGE_DOWNLOADER_PREFIX", "image_downl
 #   "eof:{req_id}:{batch_id}"   → EOF messages
 #       EOF_PENDING   : {"stage": EOF_PENDING,   "expected": N, "batch_id": N}
 #       EOF_COMPLETED : {"stage": EOF_COMPLETED}
-FILTER_STATE_PATH = os.environ.get("FILTER_STATE_PATH", f"tmp/state.json")
+FILTER_STATE_PATH = os.environ.get("FILTER_STATE_PATH", f"tmp/state.log")
 
 _PENDING_STAGE = "PENDING"
 _COMPLETED_STAGE = "COMPLETED"
@@ -68,7 +68,7 @@ class Filter:
         self._trackers: dict[int, entity.MessageTracker] = {}
         self._trackers_lock = threading.RLock()
 
-        self._state = storage.AtomicStore(FILTER_STATE_PATH)
+        self._state = storage.AppendOnlyStore(FILTER_STATE_PATH)
         self._pending_eof: dict[int, str] = {}
 
         self.image_downloader_queue_names = [f"{IMAGE_DOWNLOADER_PREFIX}_{i}" for i in range(IMAGE_DOWNLOADER_INSTANCES)]
@@ -212,6 +212,11 @@ class Filter:
         for name, stop in components:
             if stop(timeout=max(0.0, deadline - time.monotonic())):
                 timed_out.append(name)
+
+        try:
+            self._state.close()
+        except Exception:
+            logging.warning("Error closing the Filter state store")
 
         try:
             self.input_queue.close()
