@@ -1502,7 +1502,7 @@ services:
       CLIENT_ID: client_2
       INPUT_DIR: /app/input/data
       OUTPUT_DIR: /app/output
-      FILES_PER_LANGUAGE: '10'
+      FILES_PER_LANGUAGE: '5'
       WIKI_LANGUAGES: en,fr
       MAX_ROWS: '0'
       SERVER_HOST: gateway
@@ -1527,6 +1527,33 @@ services:
     environment:
       PYTHONUNBUFFERED: '1'
       CLIENT_ID: client_3
+      INPUT_DIR: /app/input/data
+      OUTPUT_DIR: /app/output
+      FILES_PER_LANGUAGE: '10'
+      WIKI_LANGUAGES: en,fr
+      MAX_ROWS: '0'
+      SERVER_HOST: gateway
+      SERVER_PORT: '5000'
+      BATCH_SIZE: '1000'
+      PARQUET_BATCH_SIZE: '2000'
+    volumes:
+    - ./input:/app/input
+    - ./output:/app/output
+    depends_on:
+      gateway:
+        condition: service_started
+  client_4:
+    build:
+      context: .
+      dockerfile: src/services/client/Dockerfile
+    image: client_4
+    profiles:
+    - client
+    container_name: client_4
+    stop_grace_period: 30s
+    environment:
+      PYTHONUNBUFFERED: '1'
+      CLIENT_ID: client_4
       INPUT_DIR: /app/input/data
       OUTPUT_DIR: /app/output
       FILES_PER_LANGUAGE: '20'
