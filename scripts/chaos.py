@@ -14,17 +14,16 @@ NO los levanta de nuevo: solo los frena (los reinicia el watchdog o a mano).
 """
 
 import argparse
-import os
 import random
 import signal
 import subprocess
 import sys
 import threading
 import time
+import tomllib
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-import tomllib
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[1] / "config" / "chaos.toml"
 
@@ -38,6 +37,7 @@ POINT_TIMEOUTS: dict[str, float | None] = {}
 PROCESS_TO_GROUP: dict[str, str] = {}
 DEFAULT_PROCESSES: list[str] = []
 DEFAULT_POINTS: list[str] = []
+
 
 def load_config(path: Path) -> None:
     global INTERVAL, MIN_ALIVE, CONTROL_DIR, DEFAULT_DATA_TIMEOUT
@@ -82,8 +82,10 @@ def points_for_group(group: str, points: list[str]) -> list[str]:
     allowed = GROUP_POINTS.get(group, [])
     return [point for point in points if point in allowed]
 
+
 def log(msg: str) -> None:
     print(f"{datetime.now():%H:%M:%S} {msg}", flush=True)
+
 
 def group_of(name: str) -> str:
     return PROCESS_TO_GROUP.get(name, f"standalone:{name}")
@@ -102,14 +104,17 @@ def resolve_processes(items: list[str] | None) -> list[str]:
                 resolved.append(target)
     return resolved
 
+
 def get_point_timeout(point: str) -> float | None:
     timeout = POINT_TIMEOUTS.get(point)
     if timeout is not None and timeout <= 0:
         return DEFAULT_DATA_TIMEOUT
     return timeout
 
+
 def is_eof_point(point: str) -> bool:
     return get_point_timeout(point) is None
+
 
 def is_running(name: str) -> bool:
     out = subprocess.run(
@@ -119,6 +124,7 @@ def is_running(name: str) -> bool:
     )
     return out.returncode == 0 and out.stdout.strip() == "true"
 
+
 def force_kill_container(name: str) -> bool:
     if not is_running(name):
         return True
@@ -127,6 +133,7 @@ def force_kill_container(name: str) -> bool:
         log(f"no se pudo matar {name}: {out.stderr.strip()}")
         return False
     return True
+
 
 def _exec(name: str, script: str, *args: str) -> bool:
     try:
@@ -140,33 +147,20 @@ def _exec(name: str, script: str, *args: str) -> bool:
         return False
     return out.returncode == 0
 
-def arm(via: str, control_dir: str, name: str, point: str) -> bool:
-    if via == "exec":
-        return _exec(
-            name,
-            'mkdir -p "$1" && echo "$2" > "$1/$3.tmp" && mv "$1/$3.tmp" "$1/$3"',
-            control_dir,
-            point,
-            name,
-        )
-    os.makedirs(control_dir, exist_ok=True)
-    path = os.path.join(control_dir, name)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(point)
-    os.replace(tmp, path)
-    return True
+def arm(control_dir: str, name: str, point: str) -> bool:
+    return _exec(
+        name,
+        'mkdir -p "$1" && echo "$2" > "$1/$3.tmp" && mv "$1/$3.tmp" "$1/$3"',
+        control_dir,
+        point,
+        name,
+    )
 
-def disarm(via: str, control_dir: str, name: str) -> None:
-    if via == "exec":
-        if not is_running(name):
-            return
-        _exec(name, 'rm -f "$1/$2"', control_dir, name)
+def disarm(control_dir: str, name: str) -> None:
+    if not is_running(name):
         return
-    try:
-        os.remove(os.path.join(control_dir, name))
-    except FileNotFoundError:
-        pass
+    _exec(name, 'rm -f "$1/$2"', control_dir, name)
+
 
 def wait_until_stopped(
     name: str,
@@ -177,9 +171,9 @@ def wait_until_stopped(
 ) -> tuple[bool, str]:
     """
     Devuelve (stopped, reason):
-      - (True, "crashed") si el contenedor dejó de correr antes de abortar/vencer.
-      - (False, "timeout") si venció el timeout.
-      - (False, "aborted") si se cortó por stop_event, reached_limit o group_done_event.
+    - (True, "crashed") si el contenedor dejó de correr antes de abortar/vencer.
+    - (False, "timeout") si venció el timeout.
+    - (False, "aborted") si se cortó por stop_event, reached_limit o group_done_event.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
     while not stop_event.is_set() and not should_abort():
@@ -196,12 +190,10 @@ def wait_until_stopped(
 class ChaosCoordinator:
     def __init__(
         self,
-        via: str,
         control_dir: str,
         max_crashes: int,
         stop_event: threading.Event,
     ):
-        self.via = via
         self.control_dir = control_dir
         self.max_crashes = max_crashes
         self.stop_event = stop_event
@@ -245,7 +237,7 @@ class ChaosCoordinator:
                     return False
             if point not in GROUP_POINTS.get(grp, []):
                 return False
-            if not arm(self.via, self.control_dir, name, point):
+            if not arm(self.control_dir, name, point):
                 return False
             self.armed_procs.add(name)
             if is_eof and grp not in self.eof_groups:
@@ -279,8 +271,6 @@ class ChaosCoordinator:
             if self.max_crashes and self.total >= self.max_crashes:
                 should_wake_loop = True
         log(f"CRASH #{crash_num} [{group_of(name)}]: {name} se detuvo en {point} ({label})")
-        if self.via == "volume":
-            disarm(self.via, self.control_dir, name)
         if should_wake_loop:
             self.stop_event.set()
         return True
@@ -327,14 +317,14 @@ class ChaosCoordinator:
                     group_done_event.set()
                 self._record_crash_and_maybe_stop(name, point, "en punto")
             elif reason == "timeout" and not is_eof:
-                disarm(self.via, self.control_dir, name)
+                disarm(self.control_dir, name)
                 log(f"timeout ({timeout}s) sin llegar a {point} en [{grp}] {name}; tirando igual")
                 if force_kill_container(name):
                     with self.lock:
                         self.forced_kills[(name, point)] += 1
                     self._record_crash_and_maybe_stop(name, point, "forzado por timeout")
             else:
-                disarm(self.via, self.control_dir, name)
+                disarm(self.control_dir, name)
                 with self.lock:
                     self.cancelled[(name, point)] += 1
                 log(f"cancelado/desarmado en [{grp}] {name} ({point})")
@@ -348,7 +338,7 @@ class ChaosCoordinator:
         for ev in events:
             ev.set()
         for proc in procs:
-            disarm(self.via, self.control_dir, proc)
+            disarm(self.control_dir, proc)
 
     def join_all(self, timeout: float = 3.0) -> None:
         with self.lock:
@@ -363,6 +353,7 @@ def alive_by_group(processes: list[str]) -> dict[str, list[str]]:
         if is_running(p):
             result.setdefault(group_of(p), []).append(p)
     return result
+
 
 def data_loop(
     coord: ChaosCoordinator,
@@ -399,7 +390,6 @@ def data_loop(
         timeout = get_point_timeout(point)
         if coord.try_arm(name, point, is_eof=False):
             log(f"armado DATA [{grp}] {name} en {point} ({timeout}s)")
-            # bloquea hasta que cae (en el punto o forzado por timeout)
             coord._watch(name, point, timeout, False, None)
 
 
@@ -464,7 +454,6 @@ def main() -> int:
         help="puntos de fault_tolerance.crash (default: todos los del TOML)",
     )
     ap.add_argument("--max-crashes", type=int, default=0, help="0 = sin límite")
-    ap.add_argument("--arm-via", choices=("exec", "volume"), default="exec")
     ap.add_argument("--seed", type=int, default=None)
     args = ap.parse_args()
 
@@ -487,7 +476,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
 
     rng = random.Random(args.seed)
-    coord = ChaosCoordinator(args.arm_via, CONTROL_DIR, args.max_crashes, stop_event)
+    coord = ChaosCoordinator(CONTROL_DIR, args.max_crashes, stop_event)
 
     if not points:
         ap.error(f"no hay puntos: revisá [group_points] en {args.config.resolve()}")

@@ -17,7 +17,7 @@ Requisitos:
 
 - Docker con acceso al demonio.
 - Contenedores ejecutándose mediante Docker Compose.
-- Python 3.11 o superior, por el módulo `tomllib`.
+- Python 3.11 o superior, para usar el módulo `tomllib`.
 - Los servicios deben tener configurado `CRASH_NAME` y `CRASH_CONTROL_DIR=/crash_control`.
 - La configuración predeterminada se lee desde `config/chaos.toml`.
 
@@ -36,7 +36,7 @@ Esto usa:
 - Todos los puntos definidos en `[group_points]`.
 - Los valores de intervalos y límites definidos en TOML.
 
-Detener la prueba con `Ctrl+C`. El script desarma los procesos todavía activos y muestra un resumen de crashes, kills forzados y cancelaciones.
+Al detener la prueba, el script desarma los procesos todavía activos y muestra un resumen de crashes, kills forzados y cancelaciones.
 
 ## Ejemplos
 
@@ -167,17 +167,3 @@ Ejemplo de clasificación:
 
 - `BEFORE_SAVE_PENDING = 10.0`: punto DATA, espera hasta 10 segundos.
 - `BEFORE_SAVE_EOF`: no está en `[point_timeouts]`, por lo tanto es EOF.
-
-## Modos de armado
-
-El script admite dos formas de crear los archivos de control:
-
-```bash
-python3 scripts/chaos.py --arm-via exec
-python3 scripts/chaos.py --arm-via volume
-```
-
-- `exec`: ejecuta `docker exec` dentro de cada contenedor. Es el modo predeterminado y no requiere un volumen compartido.
-- `volume`: escribe los archivos desde el host. Solo funciona si `./crash_control` o el directorio indicado coincide con el volumen compartido por los contenedores.
-
-Cuando se usa `volume`, el directorio host predeterminado está determinado por el script y debe coincidir con el montaje configurado en Docker Compose.
