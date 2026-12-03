@@ -26,7 +26,7 @@ services:
     container_name: notebook
     environment:
       PYTHONUNBUFFERED: '1'
-      PER_LANGUAGE_SAMPLE_AMOUNT: '1'
+      FILES_PER_LANGUAGE: ${FILES_PER_LANGUAGE:-1}
       INPUT_DIR: /app/input/data
       OUTPUT_DIR: /app/output
     volumes:
