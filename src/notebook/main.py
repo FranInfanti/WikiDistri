@@ -27,8 +27,8 @@ wiki_entry_df = None
 INPUT_DIR = Path(os.getenv("INPUT_DIR", "input"))
 DATASET = "datasets/wikimedia-foundation/wikipedia-structured-contents/versions/5"
 
-PER_LANGUAGE_SAMPLE_AMOUNT = int(
-    os.getenv("PER_LANGUAGE_SAMPLE_AMOUNT", "5")
+FILES_PER_LANGUAGE = int(
+    os.getenv("FILES_PER_LANGUAGE", os.getenv("FILES_PER_LANGUAGE", "5"))
 )
 
 wiki_files = []
@@ -40,7 +40,7 @@ for language in ["en", "fr"]:
         language_dir.glob(f"{language}wiki_namespace_0_*.parquet")
     )
 
-    wiki_files.extend(files[:PER_LANGUAGE_SAMPLE_AMOUNT])
+    wiki_files.extend(files[:FILES_PER_LANGUAGE])
 
 if not wiki_files:
     raise FileNotFoundError(
@@ -150,7 +150,7 @@ wiki_entry_after_2020_df[wiki_entry_after_2020_df["abstract_word_count"] > befor
 
 OUTPUT_DIR = Path(os.getenv("OUTPUT_DIR", "output"))
 
-output_dir = OUTPUT_DIR / f"expected_{PER_LANGUAGE_SAMPLE_AMOUNT}"
+output_dir = OUTPUT_DIR / f"expected_{FILES_PER_LANGUAGE}"
 output_dir.mkdir(parents=True, exist_ok=True)
 
 os.makedirs(output_dir, exist_ok=True)

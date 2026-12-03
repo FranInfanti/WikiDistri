@@ -212,7 +212,6 @@ class RabbitCoordinator:
                 req_id,
             )
 
-            fault_tolerance.crash(at="BEFORE_SEND_OK")
             logging.debug(f"Sending OPCODE_OK message for req_id={req_id}")
             self._publisher.publish_exchange(
                 message=message_protocol.internal.serialize(
@@ -223,7 +222,6 @@ class RabbitCoordinator:
                 ),
                 exchange_id=id
             )
-            fault_tolerance.crash(at="AFTER_SEND_OK")
 
     def _process_ok(self, req_id: int, _: int, messages: list):
         with self._req_lock(req_id):
