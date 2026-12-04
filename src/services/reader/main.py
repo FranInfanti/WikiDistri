@@ -364,13 +364,13 @@ class WordReader:
             else:
                 raise ValueError(f"Unknown key; received: {key}")
 
-            fault_tolerance.crash(at="AFTER_EOF_COMPLETED")
-            self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
-            fault_tolerance.crash(at="BEFORE_EOF_COMPLETED")
+        fault_tolerance.crash(at="AFTER_EOF_COMPLETED")
+        self._state.put(eof_key, {"stage": _EOF_COMPLETED_STAGE})
+        fault_tolerance.crash(at="BEFORE_EOF_COMPLETED")
 
-            self._pending_eof.pop(req_id, None)
-            with self._trackers_lock:
-                self._trackers.pop(req_id, None)
+        self._pending_eof.pop(req_id, None)
+        with self._trackers_lock:
+            self._trackers.pop(req_id, None)
 
 
     def _handle_articles(self, batch_id: int, req_id: int, articles: list[list]):
